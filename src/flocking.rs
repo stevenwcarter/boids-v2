@@ -160,6 +160,20 @@ mod tests {
         );
     }
 
+    /// `separation_is_stronger_for_nearer_neighbors` only checks monotonicity,
+    /// which any decreasing falloff satisfies. Pin the exact magnitude so the
+    /// exponent itself (inverse-distance, not inverse-square) can't drift:
+    /// `force += offset / (distance * distance)` for a single neighbour
+    /// reduces to `1.0 / distance`.
+    #[test]
+    fn separation_magnitude_is_pinned_to_inverse_distance() {
+        let force = separation(Vec2::ZERO, &[n(1, Vec2::new(4.0, 0.0), Vec2::ZERO)], 20.0);
+        assert!(
+            (force.length() - 0.25).abs() < 1e-5,
+            "expected magnitude 1/distance = 0.25, got {force:?}"
+        );
+    }
+
     #[test]
     fn separation_ignores_neighbors_beyond_the_separation_radius() {
         let force = separation(Vec2::ZERO, &[n(1, Vec2::new(50.0, 0.0), Vec2::ZERO)], 20.0);
@@ -194,6 +208,17 @@ mod tests {
         assert_eq!(alignment(Vec2::new(1.0, 0.0), &[]), Vec2::ZERO);
     }
 
+    /// With `vel = (0, 100)` and a neighbour average of `(100, 0)`, both the
+    /// correct `average - vel` and a buggy bare `average` give `x > 0`, so a
+    /// sign-only check can't distinguish them. Assert the exact vector.
+    #[test]
+    fn alignment_subtracts_current_velocity_from_the_average() {
+        let neighbours = [n(1, Vec2::ZERO, Vec2::new(100.0, 0.0))];
+        let force = alignment(Vec2::new(0.0, 100.0), &neighbours);
+        assert!((force.x - 100.0).abs() < 1e-5, "got {force:?}");
+        assert!((force.y - (-100.0)).abs() < 1e-5, "got {force:?}");
+    }
+
     #[test]
     fn cohesion_steers_toward_the_neighbor_centroid() {
         let neighbours = [
@@ -219,11 +244,33 @@ mod tests {
         assert!(force.length() < 1e-5, "expected ~zero, got {force:?}");
     }
 
+    /// Both existing cohesion tests use `pos = Vec2::ZERO`, where
+    /// `centroid - 0 == centroid` hides a dropped `- pos`. Use a non-zero pos
+    /// and assert the exact expected vector.
+    #[test]
+    fn cohesion_subtracts_position_from_the_centroid() {
+        let neighbours = [
+            n(1, Vec2::new(15.0, 5.0), Vec2::ZERO),
+            n(2, Vec2::new(25.0, 5.0), Vec2::ZERO),
+        ];
+        let force = cohesion(Vec2::new(5.0, 5.0), &neighbours);
+        assert!((force.x - 15.0).abs() < 1e-5, "got {force:?}");
+        assert!(force.y.abs() < 1e-5, "got {force:?}");
+    }
+
     const BOUNDS: Vec2 = Vec2::new(1000.0, 800.0);
 
     #[test]
     fn edge_steer_is_zero_in_the_interior() {
         assert_eq!(edge_steer(Vec2::ZERO, BOUNDS, 120.0, 400.0), Vec2::ZERO);
+    }
+
+    #[test]
+    fn edge_steer_with_a_non_positive_margin_is_disabled() {
+        assert_eq!(
+            edge_steer(Vec2::new(495.0, 0.0), BOUNDS, 0.0, 400.0),
+            Vec2::ZERO
+        );
     }
 
     #[test]
@@ -319,6 +366,18 @@ mod tests {
     }
 
     #[test]
+    fn pointer_force_with_a_non_positive_radius_is_disabled() {
+        let force = pointer_force(
+            Vec2::ZERO,
+            Vec2::new(10.0, 0.0),
+            0.0,
+            600.0,
+            PointerMode::Attract,
+        );
+        assert_eq!(force, Vec2::ZERO);
+    }
+
+    #[test]
     fn clamp_speed_raises_a_slow_boid_to_the_minimum() {
         let v = clamp_speed(Vec2::new(10.0, 0.0), 80.0, 220.0);
         assert!((v.length() - 80.0).abs() < 1e-3, "got {v:?}");
@@ -345,5 +404,25 @@ mod tests {
             (v.length() - 80.0).abs() < 1e-3,
             "a stalled boid must be restarted, got {v:?}"
         );
+    }
+
+    /// Only the exact-zero path was covered before; NaN propagating into a
+    /// live simulation is precisely the failure the `!speed.is_finite()`
+    /// guard exists to prevent.
+    #[test]
+    fn clamp_speed_of_a_nan_velocity_is_finite_and_at_minimum() {
+        let v = clamp_speed(Vec2::new(f32::NAN, 0.0), 80.0, 220.0);
+        assert!(v.is_finite(), "NaN velocity must not propagate, got {v:?}");
+        assert!((v.length() - 80.0).abs() < 1e-3, "got {v:?}");
+    }
+
+    #[test]
+    fn clamp_speed_of_an_infinite_velocity_is_finite_and_at_minimum() {
+        let v = clamp_speed(Vec2::new(f32::INFINITY, 0.0), 80.0, 220.0);
+        assert!(
+            v.is_finite(),
+            "infinite velocity must not propagate, got {v:?}"
+        );
+        assert!((v.length() - 80.0).abs() < 1e-3, "got {v:?}");
     }
 }

@@ -238,6 +238,63 @@ mod tests {
         );
     }
 
+    /// The test above probes at the same out-of-bounds point as the inserted
+    /// agent, so it only proves `cell_of` is deterministic. Probing from a
+    /// point strictly inside bounds actually exercises whether the clamp
+    /// lands the agent in a cell an in-bounds query can reach.
+    #[test]
+    fn out_of_bounds_agent_is_found_by_an_in_bounds_probe() {
+        let bounds = Vec2::new(400.0, 300.0);
+        let mut grid = SpatialGrid::new(bounds, 50.0);
+        let outside = Vec2::new(-201.0, 0.0);
+        grid.insert(agent(1, outside));
+
+        let probe = Vec2::new(-195.0, 0.0);
+        assert_eq!(
+            grid_neighbors(&grid, probe, 50.0),
+            vec![Entity::from_raw_u32(1).unwrap()],
+            "an agent clamped into an edge cell must still be found by a nearby in-bounds probe"
+        );
+    }
+
+    /// Every property-test trial samples `bounds >= 120` with `radius < 90`,
+    /// so `cols = ceil(bounds.x / cell_size) >= 2` always; the fixed-`BOUNDS`
+    /// unit tests bottom out at 4 columns. Neither reaches the `cols == rows
+    /// == 1` window collapse in `cell_of`/`for_each_candidate`, where
+    /// `saturating_sub(1)` and `.min(cols - 1)` fold every neighbour scan
+    /// down to a single cell.
+    #[test]
+    fn single_cell_grid_collapses_without_panicking() {
+        let bounds = Vec2::new(30.0, 30.0);
+        let mut grid = SpatialGrid::new(bounds, 50.0);
+        assert_eq!(grid.dims(), (1, 1));
+
+        let near = agent(1, Vec2::new(1.0, 1.0));
+        let far = agent(2, Vec2::new(14.0, 14.0));
+        grid.insert(near);
+        grid.insert(far);
+        assert_eq!(grid.len(), 2);
+
+        // Must not panic despite every col/row window collapsing to index 0.
+        let mut candidates = Vec::new();
+        grid.for_each_candidate(Vec2::new(1.0, 1.0), |a| candidates.push(a.entity));
+        candidates.sort();
+        let mut all = vec![near.entity, far.entity];
+        all.sort();
+        assert_eq!(
+            candidates, all,
+            "single-cell grid must still yield every agent as a candidate"
+        );
+
+        // The grid over-reports candidates by design; the caller's distance
+        // filter must still separate the genuinely-in-radius agent from the
+        // merely-in-the-same-bucket one.
+        assert_eq!(
+            grid_neighbors(&grid, Vec2::new(1.0, 1.0), 5.0),
+            vec![Entity::from_raw_u32(1).unwrap()]
+        );
+    }
+
     #[test]
     fn corners_and_edges_do_not_panic() {
         let mut grid = SpatialGrid::new(BOUNDS, 50.0);
