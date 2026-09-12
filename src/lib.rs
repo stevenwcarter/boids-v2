@@ -6,3 +6,6 @@
 pub mod config;
 pub mod flocking;
 pub mod spatial;
+
+#[cfg(not(target_family = "wasm"))]
+pub mod cli;
