@@ -314,3 +314,75 @@ no warnings, and `cargo test` still runs `sim_app`'s call to `plugin` in the
 `cfg(test)` build. Worth checking on any future `pub(crate) fn plugin` (or
 similar) that a task's own tests call directly, rather than reaching for the
 Task 5 pattern by default.
+
+### Task 8 (`src/input.rs`): `ButtonInput::press` is a no-op for `just_pressed` when the key is already in `pressed`, and `clear` does not remove it from `pressed`
+
+The task-8 brief's test helper simulates a discrete keypress as:
+
+```rust
+fn press(app: &mut App, key: KeyCode) {
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+    app.update();
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+}
+```
+
+Two of the brief's own tests (`space_toggles_pause`, `g_toggles_the_debug_overlay`)
+call `press(&mut app, SAME_KEY)` twice in a row, expecting each call to
+register as a fresh `just_pressed` event. It does not — the *first* assertion
+after the second press fails. This is not a compile error, it's a logic bug in
+the test as given. Verified against
+`$R/bevy_input-0.19.1/src/button_input.rs:149`:
+
+```rust
+pub fn press(&mut self, input: T) {
+    // Returns `true` if the `input` wasn't pressed.
+    if self.pressed.insert(input.clone()) {
+        self.just_pressed.insert(input);
+    }
+}
+```
+
+`just_pressed` is only set when `pressed.insert` reports the key was *not*
+already present. `clear` (`button_input.rs:252`) only empties `just_pressed`
+and `just_released` — it never touches `pressed`:
+
+```rust
+pub fn clear(&mut self) {
+    self.just_pressed.clear();
+    self.just_released.clear();
+}
+```
+
+So after the first `press(app, KeyCode::Space)` + `clear()`, `Space` is still
+in the `pressed` set. The second `press(app, KeyCode::Space)` call's
+`pressed.insert(Space)` returns `false` (already present), so `just_pressed`
+is never populated the second time, and `handle_keyboard`'s
+`keys.just_pressed(KeyCode::Space)` sees nothing to toggle on.
+
+Verbatim failure with the brief's original helper:
+
+```
+thread 'input::tests::space_toggles_pause' panicked at src/input.rs:121:9:
+assertion failed: !app.world().resource::<SimPaused>().0
+```
+
+(the failing assertion is the *third* one — after the second press, the
+resource is still `true` from the first toggle, because the second press
+never registered.)
+
+Fix applied: swap the trailing `clear()` for `reset(key)`
+(`button_input.rs`, clears `pressed` + `just_pressed` + `just_released` for
+one input), so each `press()` call fully simulates an independent tap:
+
+```rust
+fn press(app: &mut App, key: KeyCode) {
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+    app.update();
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(key);
+}
+```
+
+All four of the brief's tests pass unchanged otherwise. Worth checking on any
+future headless keyboard/mouse test that presses the *same* input more than
+once without an intervening `release`/`reset`: `clear()` alone is not enough.

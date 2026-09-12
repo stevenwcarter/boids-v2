@@ -59,7 +59,11 @@ pub fn setup_boid_assets(
     let steps = config.palette_steps.max(1);
     let palette = (0..steps)
         .map(|i| {
-            let t = if steps == 1 { 0.0 } else { i as f32 / (steps - 1) as f32 };
+            let t = if steps == 1 {
+                0.0
+            } else {
+                i as f32 / (steps - 1) as f32
+            };
             // 210 degrees (cool blue) through to 25 degrees (warm orange).
             let hue = 210.0 + t * (25.0 - 210.0);
             materials.add(ColorMaterial::from_color(Color::hsl(hue, 0.85, 0.62)))
@@ -118,13 +122,22 @@ pub fn recolour_by_speed(
     assets: Res<BoidAssets>,
     config: Res<SimConfig>,
     mut boids: Query<
-        (&Velocity, &mut PaletteIndex, &mut MeshMaterial2d<ColorMaterial>),
+        (
+            &Velocity,
+            &mut PaletteIndex,
+            &mut MeshMaterial2d<ColorMaterial>,
+        ),
         With<Boid>,
     >,
 ) {
     let steps = assets.palette.len();
     for (velocity, mut index, mut material) in &mut boids {
-        let bucket = speed_bucket(velocity.0.length(), config.min_speed, config.max_speed, steps);
+        let bucket = speed_bucket(
+            velocity.0.length(),
+            config.min_speed,
+            config.max_speed,
+            steps,
+        );
         if bucket != index.0 {
             index.0 = bucket;
             material.0 = assets.palette[bucket].clone();
@@ -143,8 +156,10 @@ pub fn recolour_by_speed(
 // tells us the day that wiring lands and this attribute becomes unnecessary.
 #[expect(dead_code, reason = "wired into SimulationPlugin in Task 9")]
 pub(crate) fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup_boid_assets)
-        .add_systems(Update, (attach_boid_visuals, orient_to_heading, recolour_by_speed));
+    app.add_systems(Startup, setup_boid_assets).add_systems(
+        Update,
+        (attach_boid_visuals, orient_to_heading, recolour_by_speed),
+    );
 }
 
 #[cfg(test)]
