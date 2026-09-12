@@ -246,16 +246,6 @@ pub fn steer_boids(
 
 /// Registers the fixed-rate grid-build and steering systems, gated so the
 /// whole chain is a no-op while paused (except for a single-stepped tick).
-// Not called from non-test code yet: `SimulationPlugin` (Task 9) wires every
-// module's `plugin` into the app. This module's own tests already call it
-// directly, so a plain `#[expect(dead_code)]` would be "unfulfilled" (and
-// thus itself a warning) in the `cfg(test)` build; gating the expectation to
-// the non-test build keeps the check where the dead code actually is, and
-// still tells us the day the Task 9 wiring makes it live everywhere.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into SimulationPlugin in Task 9")
-)]
 pub(crate) fn plugin(app: &mut App) {
     app.configure_sets(
         FixedUpdate,

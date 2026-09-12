@@ -11,6 +11,7 @@ use bevy::prelude::*;
 
 use crate::boid::{Boid, PaletteIndex, Velocity};
 use crate::config::SimConfig;
+use crate::input::FrameSet;
 
 /// The shared mesh and material handles every boid draws with.
 ///
@@ -145,20 +146,12 @@ pub fn recolour_by_speed(
     }
 }
 
-/// Registers asset setup and the three per-frame visual systems.
-///
-/// Added to plain `Update` with no system set: `FrameSet` (Task 8's
-/// `src/input.rs`) does not exist yet, and Task 9 retrofits these three
-/// systems into `FrameSet::Present`.
-// Not called yet: `SimulationPlugin` (Task 9) wires every module's `plugin`
-// into the app, and this module's own tests call `orient_to_heading` directly
-// rather than through `plugin`. `expect` (rather than `allow`) means rustc
-// tells us the day that wiring lands and this attribute becomes unnecessary.
-#[expect(dead_code, reason = "wired into SimulationPlugin in Task 9")]
+/// Registers asset setup and the three per-frame visual systems, in
+/// [`FrameSet::Present`].
 pub(crate) fn plugin(app: &mut App) {
     app.add_systems(Startup, setup_boid_assets).add_systems(
         Update,
-        (attach_boid_visuals, orient_to_heading, recolour_by_speed),
+        (attach_boid_visuals, orient_to_heading, recolour_by_speed).in_set(FrameSet::Present),
     );
 }
 

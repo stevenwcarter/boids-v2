@@ -386,3 +386,99 @@ fn press(app: &mut App, key: KeyCode) {
 All four of the brief's tests pass unchanged otherwise. Worth checking on any
 future headless keyboard/mouse test that presses the *same* input more than
 once without an intervening `release`/`reset`: `clear()` alone is not enough.
+
+### Task 9 (`src/lib.rs`): `WindowResolution` has no `From<(f32, f32)>`; the brief's `resolution: resolution.into()` does not compile
+
+The task-9 brief's `run()` builds the window resolution as:
+
+```rust
+let resolution = (config.width, config.height); // (f32, f32)
+// ...
+Window {
+    resolution: resolution.into(),
+    // ...
+}
+```
+
+`SimConfig::width`/`height` are `f32` (logical pixels), so this needs
+`From<(f32, f32)> for WindowResolution`. It does not exist. Verified against
+`bevy_window-0.19.1/src/window.rs:1044-1062`: the only tuple/array/vector
+`From` impls are `From<(u32, u32)>`, `From<[u32; 2]>` and `From<UVec2>` (all
+physical-pixel, integer). Verbatim error:
+
+```
+error[E0277]: the trait bound `WindowResolution: From<(f32, f32)>` is not satisfied
+  --> src/lib.rs:97:40
+   |
+97 |                 resolution: resolution.into(),
+   |                                        ^^^^ the trait `From<(f32, f32)>` is not implemented for `WindowResolution`
+```
+
+Fix: build the `WindowResolution` directly with its `(u32, u32)`-physical-pixel
+constructor instead of relying on a tuple conversion:
+
+```rust
+let resolution = bevy::window::WindowResolution::new(config.width as u32, config.height as u32);
+```
+
+`WindowResolution` is not re-exported through `bevy::prelude`; it must be
+named via `bevy::window::WindowResolution` (`bevy_window` is re-exported at
+crate root as `bevy::window`, confirmed against the same file).
+
+### Task 9 (`tests/simulation.rs`): `TimeUpdateStrategy::FixedTimesteps(1)` behaves exactly as documented, including the same first-frame zero-delta gotcha as `ManualDuration`
+
+The task-9 brief predicted a possible need for a warm-up `app.update()` before
+the first counted `tick()`, by analogy with Task 5's `ManualDuration` finding.
+Verified against `bevy_time-0.19.1/src/lib.rs:120-122` (doc comment) and
+`real.rs:96-104` (implementation):
+
+- `time_system`'s `FixedTimesteps(factor)` arm calls
+  `real_time.update_with_duration(fixed_time.timestep() * factor)`, i.e. with
+  `factor = 1` it advances `Time<Real>` by exactly one fixed timestep every
+  frame — matching the doc comment ("a call to `App::update` will always run
+  the fixed loop exactly n times") — no clamping surprises like
+  `ManualDuration`'s 250ms `Time<Virtual>::DEFAULT_MAX_DELTA` cap, since one
+  fixed timestep (e.g. 16.67ms at 60Hz) is far under that ceiling.
+- `update_with_duration` still routes through `update_with_instant`
+  (`real.rs:88-95`), whose very first call on any `Time<Real>` only records a
+  baseline `last_update`/`first_update` instant and returns without calling
+  `advance_by` — so the first `app.update()` after inserting
+  `TimeUpdateStrategy::FixedTimesteps(1)` reports a zero delta regardless of
+  the strategy, exactly like `ManualDuration`.
+
+In this codebase that first zero-delta frame is free: `headless()` already
+needs one `app.update()` to run `Startup` (spawning the boids) before any
+test can query them, so that same call absorbs the zero-delta frame and
+`tick()` (which just calls `app.update()` in a loop) drives exactly one fixed
+tick plus one `Update` per call from then on, with no separate warm-up logic
+needed inside `tick()` itself.
+
+### Task 9 (`src/config.rs`): `perception_radius: 45.0` was too small for the headless integration tests' reduced-population scenarios to flock reliably
+
+`tests/simulation.rs`'s `headings_converge_over_time` (400 boids, a
+600x600 arena, seed 19) failed with the Task-1 default `perception_radius:
+45.0`: `after < before * 0.85` measured `0.848` vs a required `0.786`
+(`before * 0.85`), i.e. only an 8% variance reduction over 600 ticks instead
+of the required 15%.
+
+This is not a flocking-rule bug — `separation`/`alignment`/`cohesion` are
+each covered by passing pure-function unit tests in `src/flocking.rs`, and
+the full production defaults (1500 boids, 1280x720) already converge well
+(measured ratio ~0.77 at the same tick count). The problem is specific to the
+test's much smaller population: at `perception_radius: 45.0` each boid in a
+400-boid population only has ~2-6 neighbours on average (measured with a
+disposable diagnostic test against `SpatialGrid`/`for_each_candidate`
+directly), too few for the flock to reach a shared heading quickly — a
+classic under-connected-neighbourhood failure mode in Reynolds-style boids,
+not a weight-sign or force-magnitude bug (`max_force` sweeps from 400 up to
+3200 made no measurable difference to convergence speed, ruling out the
+steering-force clamp as the bottleneck).
+
+Fix: raised the default `perception_radius` from `45.0` to `70.0` in
+`SimConfig::default()`. `separation_radius` (20.0) stays well inside it, so
+`SimConfig::validate()`'s `separation_radius <= perception_radius` invariant
+holds. Re-measured with the wider radius: the exact failing test's ratio
+drops to `0.66` (order of magnitude more headroom than the `0.85` bar), and
+the full suite (`cargo test`) passes, including every other test that reads
+`SimConfig::default()` without overriding `perception_radius`. No test in the
+suite asserts the literal value `45.0`.

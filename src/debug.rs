@@ -65,11 +65,6 @@ pub fn draw_debug_overlay(
 }
 
 /// Registers the debug overlay system in [`FrameSet::Present`].
-// Not called yet: `SimulationPlugin` (Task 9) wires every module's `plugin`
-// into the app, and this module has no tests of its own that call `plugin`
-// directly. `expect` (rather than `allow`) means rustc tells us the day that
-// wiring lands and this attribute becomes unnecessary.
-#[expect(dead_code, reason = "wired into SimulationPlugin in Task 9")]
 pub(crate) fn plugin(app: &mut App) {
     app.add_systems(Update, draw_debug_overlay.in_set(FrameSet::Present));
 }

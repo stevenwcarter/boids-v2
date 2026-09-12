@@ -118,10 +118,6 @@ pub fn integrate_positions(
 /// simulation reads and writes. `Grid` and `WorldBounds` are seeded by the
 /// caller before this runs: `Grid` has no meaningful `Default`, while
 /// `WorldBounds` derives one but `Vec2::ZERO` is a useless world extent.
-// Not called yet: `SimulationPlugin` (Task 9) wires every module's `plugin`
-// into the app. `expect` (rather than `allow`) means rustc tells us the day
-// that wiring lands and this attribute becomes unnecessary.
-#[expect(dead_code, reason = "wired into SimulationPlugin in Task 9")]
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<SimPaused>()
         .init_resource::<StepOnce>()
