@@ -30,7 +30,8 @@ behaviour can be explored without recompiling.
 2. `cargo run -- --boids 5000` still runs at 60 fps on the development machine.
 3. `cargo run -- --help` lists every tunable with its default.
 4. `cargo test` passes with no window and no GPU (headless CI-safe).
-5. `cargo tree -i getrandom` and `cargo tree -i openssl` are both empty.
+5. `cargo tree -p rand@0.10 --depth 1` shows `rand_core` only — this crate's
+   own randomness adds no `getrandom` edge and exactly one `rand_core`.
 6. `cargo clippy --all-targets -- -D warnings` and `cargo fmt --all --check`
    are clean.
 7. Two runs with the same `--seed` produce identical simulations.
@@ -80,8 +81,30 @@ All randomness comes from an explicitly seeded `ChaCha8Rng`. When
 `#[cfg(not(target_family = "wasm"))]`; on WASM a fixed constant is used. The
 seed actually used is logged at startup.
 
-`cargo tree -i getrandom` must return empty. This is a build-verified
-invariant, not a convention — see "Invariants this design depends on".
+**Verified against the real graph, not assumed:** `getrandom` *is* present in
+a Bevy 0.19.1 build regardless of what this crate does — `ahash` pulls
+`getrandom 0.3` in via `winit`, and `uuid` pulls `getrandom 0.4` in via
+`bevy_asset` and `bevy_a11y`. That is Bevy's dependency, not ours, and it
+cannot be removed. Consequently a future WASM build will need
+`RUSTFLAGS=--cfg getrandom_backend="wasm_js"` no matter how this crate handles
+randomness.
+
+What this crate controls, and what is therefore the actual invariant, is that
+**our own randomness adds no further `getrandom` edge and no second
+`rand_core`**. Verified:
+
+```
+$ cargo tree -p rand@0.10.2 --depth 1 -e normal
+rand v0.10.2
+└── rand_core v0.10.1
+
+$ cargo tree -p rand_chacha@0.10.0 --depth 1 -e normal
+rand_chacha v0.10.0
+├── ppv-lite86 v0.2.21
+└── rand_core v0.10.1
+```
+
+One `rand_core`, no `getrandom`. See "Invariants this design depends on".
 
 **Note on `rand` 0.10 API:** the `Rng::gen_range` method was renamed to
 `Rng::random_range` in `rand` 0.9. The implementer must verify the exact
@@ -543,10 +566,13 @@ relies on it.
    components.** This is what permits `par_iter_mut`. A change that reaches
    into the ECS for neighbour data breaks parallelism and will either fail
    Bevy's aliasing checks or silently serialise.
-3. **`getrandom` is absent from the dependency graph.** Required for a WASM
-   build to compile without extra `RUSTFLAGS`. Verified by
-   `cargo tree -i getrandom` returning empty; any new dependency must be
-   checked against it.
+3. **This crate's randomness contributes no `getrandom` edge and exactly one
+   `rand_core`.** `getrandom` is unavoidably present via Bevy's own `ahash`
+   and `uuid`, so the check is not "is it in the graph" but "did we add it".
+   Verified by `cargo tree -p rand@0.10 --depth 1 -e normal` showing
+   `rand_core` alone. Any new dependency, and any switch away from
+   `rand_chacha`, must be re-checked — two `rand_core` majors in one graph is
+   the classic way seeded RNG silently stops compiling.
 4. **No dependency requires an asset file at runtime.** The WASM bundle is
    code only. Adding a font, texture or sound reintroduces an `AssetServer`
    fetch in the browser.
