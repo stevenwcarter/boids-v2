@@ -68,17 +68,11 @@ impl Default for SimConfig {
             max_speed: 220.0,
             min_speed: 80.0,
             max_force: 400.0,
-            // 45.0 (the original Task 1 placeholder) leaves a boid only ~2-6
-            // neighbours on average at typical on-screen densities, which
-            // Task 9's headless integration tests showed converges too
-            // slowly/noisily for flocking to visibly emerge. 70.0 keeps
-            // separation_radius well inside it while giving each boid enough
-            // neighbours to reach consensus quickly. See task-9-report.md.
-            perception_radius: 70.0,
-            separation_radius: 20.0,
-            separation_weight: 1.6,
+            perception_radius: 45.0,
+            separation_radius: 35.0,
+            separation_weight: 2.2,
             alignment_weight: 1.0,
-            cohesion_weight: 0.9,
+            cohesion_weight: 0.8,
             edge_margin: 120.0,
             edge_turn_strength: 400.0,
             pointer_radius: 200.0,

@@ -482,3 +482,43 @@ drops to `0.66` (order of magnitude more headroom than the `0.85` bar), and
 the full suite (`cargo test`) passes, including every other test that reads
 `SimConfig::default()` without overriding `perception_radius`. No test in the
 suite asserts the literal value `45.0`.
+
+### Task 13 correction (`src/config.rs`): the Task 9 entry above is wrong -- `perception_radius: 70.0` treated a margin-ratio bug as a neighbour-count bug
+
+This is not a Bevy API fact; it corrects a design-decision entry recorded
+above, per this file's own "record the correction" rule.
+
+The real defect diagnosed in Task 13: `headings_converge_over_time` used
+`boids: 400` in a `600x600` box with the default `edge_margin: 120.0`. That
+margin band covers 120/300 = 40% of each half-axis, so edge steering (not
+flocking) dominated the interior on some seeds -- an independent reviewer's
+convergence matrix (3 seeds, both `r=45` and `r=70`, both the `600x600` test
+box and production's `1280x720`) confirmed this directly: fixing only the
+margin-to-box ratio (scaling `edge_margin` to production's 120/1280 = 9.4%)
+made the exact failing seed pass at `r=45`, with `perception_radius`
+untouched. Raising `perception_radius` to `70.0` had incidentally masked the
+margin bug (more neighbours partially compensates for a shrunken usable
+interior) rather than fixing it, and using a *different* box/margin
+combination than Task 9's original failing case for the "prod-scale" and
+"r=70" comparison rows meant the entry above never isolated which variable
+actually mattered.
+
+Worse, `perception_radius: 70.0` was independently the wrong direction for a
+second, unrelated reason surfaced in Task 13: the three steering rules had
+incommensurate units (`separation` returned `Σoffset/d²`, dimensionally
+`1/length`, while `alignment`/`cohesion` returned `length` and
+`length/time`), so `separation_weight` could not actually balance against
+the other two -- separation lost by roughly 170:1 regardless of its weight.
+A *wider* `perception_radius` gives every boid more neighbours pulling it
+toward cohesion/alignment, which made the user-visible symptom (boids
+clumping and overlapping) measurably worse, not better. Task 13 fixed the
+units bug (all three rules now return a Reynolds-form desired-velocity-minus-
+current-velocity, bounded by `~2*max_speed`) and reverted `perception_radius`
+to `45.0`; see `task-13-report.md` for the tuned `separation_radius`/weight
+values and the anti-overlap test that pins the fix.
+
+Lesson for next time: when a test fails only in a shrunk/rescaled test
+fixture and passes at production scale, suspect the fixture's *other*
+scaled-down parameters (here, `edge_margin` not being rescaled with the box)
+before reaching for a production-default change -- and re-measure any such
+change across multiple seeds, not the one seed that was failing.

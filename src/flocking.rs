@@ -16,38 +16,73 @@ pub enum PointerMode {
 
 /// Push away from neighbours that are too close.
 ///
-/// Weighted by inverse distance so a very near neighbour dominates. Unweighted
-/// separation lets a dense flock collapse into a single point, because a
-/// hundred distant neighbours out-vote the one that is about to be collided
-/// with.
-pub fn separation(pos: Vec2, neighbours: &[Agent], separation_radius: f32) -> Vec2 {
-    let mut force = Vec2::ZERO;
+/// Weighted by inverse-square distance so a very near neighbour dominates the
+/// *direction* of the accumulated push — unweighted separation lets a dense
+/// flock collapse into a single point, because a hundred distant neighbours
+/// out-vote the one that is about to be collided with.
+///
+/// Returns a desired **velocity change** (Reynolds steering form), not a raw
+/// positional push: the accumulated push direction is normalized and scaled
+/// to `max_speed`, then `vel` is subtracted off. That keeps this rule's
+/// output in the same units (and the same rough magnitude, bounded by
+/// `2 * max_speed`) as [`alignment`] and [`cohesion`], so `separation_weight`,
+/// `alignment_weight` and `cohesion_weight` are directly comparable ratios
+/// instead of trying to balance a `1/length` quantity against two
+/// `length`/`length/time` ones.
+pub fn separation(
+    pos: Vec2,
+    neighbours: &[Agent],
+    separation_radius: f32,
+    vel: Vec2,
+    max_speed: f32,
+) -> Vec2 {
+    let mut accumulated = Vec2::ZERO;
     for other in neighbours {
         let offset = pos - other.pos;
         let distance = offset.length();
         if distance > 0.0 && distance < separation_radius {
-            force += offset / (distance * distance);
+            accumulated += offset / (distance * distance);
         }
     }
-    force
+    // No neighbour inside the radius (or their pushes exactly cancelled):
+    // there is nothing to steer away from. Also guards the normalize below.
+    if accumulated == Vec2::ZERO {
+        return Vec2::ZERO;
+    }
+    let desired = accumulated.normalize() * max_speed;
+    desired - vel
 }
 
 /// Steer toward the average heading of the neighbours.
-pub fn alignment(vel: Vec2, neighbours: &[Agent]) -> Vec2 {
+///
+/// Reynolds form: the desired velocity is the average neighbour heading at
+/// `max_speed`, and the returned steering is `desired - vel`.
+pub fn alignment(vel: Vec2, neighbours: &[Agent], max_speed: f32) -> Vec2 {
     if neighbours.is_empty() {
         return Vec2::ZERO;
     }
     let average: Vec2 = neighbours.iter().map(|a| a.vel).sum::<Vec2>() / neighbours.len() as f32;
-    average - vel
+    let desired = average.normalize_or_zero() * max_speed;
+    desired - vel
 }
 
 /// Steer toward the centroid of the neighbours.
-pub fn cohesion(pos: Vec2, neighbours: &[Agent]) -> Vec2 {
+///
+/// Reynolds form: the desired velocity points from `pos` toward the centroid
+/// at `max_speed`, and the returned steering is `desired - vel`.
+pub fn cohesion(pos: Vec2, neighbours: &[Agent], vel: Vec2, max_speed: f32) -> Vec2 {
     if neighbours.is_empty() {
         return Vec2::ZERO;
     }
     let centroid: Vec2 = neighbours.iter().map(|a| a.pos).sum::<Vec2>() / neighbours.len() as f32;
-    centroid - pos
+    let to_centroid = centroid - pos;
+    // Already at the centroid: no direction to normalize, and no cohesion
+    // pull needed either.
+    if to_centroid == Vec2::ZERO {
+        return Vec2::ZERO;
+    }
+    let desired = to_centroid.normalize() * max_speed;
+    desired - vel
 }
 
 /// Turn back toward the middle when inside the margin band along any wall.
@@ -222,10 +257,15 @@ pub fn steer_boids(
                 }
             });
 
-            let mut acceleration = separation(pos, &neighbours, config.separation_radius)
-                * config.separation_weight
-                + alignment(velocity.0, &neighbours) * config.alignment_weight
-                + cohesion(pos, &neighbours) * config.cohesion_weight
+            let mut acceleration = separation(
+                pos,
+                &neighbours,
+                config.separation_radius,
+                velocity.0,
+                config.max_speed,
+            ) * config.separation_weight
+                + alignment(velocity.0, &neighbours, config.max_speed) * config.alignment_weight
+                + cohesion(pos, &neighbours, velocity.0, config.max_speed) * config.cohesion_weight
                 + edge_steer(pos, bounds, config.edge_margin, config.edge_turn_strength);
 
             if let (Some(cursor), Some(mode)) = pointer_state {
@@ -280,51 +320,93 @@ mod tests {
     #[test]
     fn separation_pushes_away_from_a_close_neighbor() {
         let me = Vec2::ZERO;
-        let force = separation(me, &[n(1, Vec2::new(5.0, 0.0), Vec2::ZERO)], 20.0);
+        let force = separation(
+            me,
+            &[n(1, Vec2::new(5.0, 0.0), Vec2::ZERO)],
+            20.0,
+            Vec2::ZERO,
+            200.0,
+        );
         assert!(force.x < 0.0, "should push away along -X, got {force:?}");
     }
 
+    /// A single neighbour only sets the *direction* of the accumulated push,
+    /// which normalizes away distance entirely — so "nearer is stronger" can
+    /// no longer be observed with one neighbour the way the pre-Reynolds
+    /// magnitude could. It is still observable when two neighbours pull in
+    /// *opposite* directions: unweighted (or inverse-distance) summation
+    /// would let a far neighbour cancel a near one, while inverse-square
+    /// weighting lets the near neighbour dominate the resulting direction.
     #[test]
-    fn separation_is_stronger_for_nearer_neighbors() {
-        let near = separation(Vec2::ZERO, &[n(1, Vec2::new(2.0, 0.0), Vec2::ZERO)], 20.0);
-        let far = separation(Vec2::ZERO, &[n(1, Vec2::new(18.0, 0.0), Vec2::ZERO)], 20.0);
+    fn separation_direction_is_dominated_by_the_nearer_neighbor() {
+        // Near neighbour at distance 2 to +X, far neighbour at distance 18 to
+        // -X, both inside the radius. Inverse-*distance* weighting would sum
+        // to exactly zero here (unit push of -1 and +1 along X cancel);
+        // inverse-*square* weighting does not (-0.5 and +0.0556), so the
+        // near neighbour wins the direction.
+        let neighbours = [
+            n(1, Vec2::new(2.0, 0.0), Vec2::ZERO),
+            n(2, Vec2::new(-18.0, 0.0), Vec2::ZERO),
+        ];
+        let force = separation(Vec2::ZERO, &neighbours, 20.0, Vec2::ZERO, 200.0);
         assert!(
-            near.length() > far.length(),
-            "inverse-distance weighting is what stops the flock collapsing to a point; \
-             near={near:?} far={far:?}"
+            force.x < 0.0,
+            "the near neighbour (at +2) should dominate the direction, \
+             pushing away along -X; got {force:?}"
         );
     }
 
-    /// `separation_is_stronger_for_nearer_neighbors` only checks monotonicity,
-    /// which any decreasing falloff satisfies. Pin the exact magnitude so the
-    /// exponent itself (inverse-distance, not inverse-square) can't drift:
-    /// `force += offset / (distance * distance)` for a single neighbour
-    /// reduces to `1.0 / distance`.
+    /// Pins the Reynolds form directly: the accumulated inverse-square push
+    /// is normalized and scaled to `max_speed`, not left at its raw
+    /// magnitude, and `vel` is subtracted off exactly like `alignment` and
+    /// `cohesion`. A single neighbour at distance 4 along +X gives an
+    /// accumulated vector along -X, so the desired velocity is
+    /// `(-max_speed, 0)` regardless of the exact distance, as long as the
+    /// neighbour is inside the separation radius.
     #[test]
-    fn separation_magnitude_is_pinned_to_inverse_distance() {
-        let force = separation(Vec2::ZERO, &[n(1, Vec2::new(4.0, 0.0), Vec2::ZERO)], 20.0);
+    fn separation_desired_velocity_is_normalized_to_max_speed_then_minus_vel() {
+        let force = separation(
+            Vec2::ZERO,
+            &[n(1, Vec2::new(4.0, 0.0), Vec2::ZERO)],
+            20.0,
+            Vec2::new(30.0, -10.0),
+            200.0,
+        );
+        let expected = Vec2::new(-200.0 - 30.0, 0.0 - (-10.0));
         assert!(
-            (force.length() - 0.25).abs() < 1e-5,
-            "expected magnitude 1/distance = 0.25, got {force:?}"
+            (force - expected).length() < 1e-4,
+            "expected {expected:?}, got {force:?}"
         );
     }
 
     #[test]
     fn separation_ignores_neighbors_beyond_the_separation_radius() {
-        let force = separation(Vec2::ZERO, &[n(1, Vec2::new(50.0, 0.0), Vec2::ZERO)], 20.0);
+        let force = separation(
+            Vec2::ZERO,
+            &[n(1, Vec2::new(50.0, 0.0), Vec2::ZERO)],
+            20.0,
+            Vec2::new(5.0, 5.0),
+            200.0,
+        );
         assert_eq!(force, Vec2::ZERO);
     }
 
     #[test]
     fn separation_of_no_neighbors_is_zero_and_finite() {
-        let force = separation(Vec2::ZERO, &[], 20.0);
+        let force = separation(Vec2::ZERO, &[], 20.0, Vec2::new(5.0, 5.0), 200.0);
         assert_eq!(force, Vec2::ZERO);
         assert!(force.is_finite());
     }
 
     #[test]
     fn separation_handles_a_coincident_neighbor_without_nan() {
-        let force = separation(Vec2::ZERO, &[n(1, Vec2::ZERO, Vec2::ZERO)], 20.0);
+        let force = separation(
+            Vec2::ZERO,
+            &[n(1, Vec2::ZERO, Vec2::ZERO)],
+            20.0,
+            Vec2::new(5.0, 5.0),
+            200.0,
+        );
         assert!(force.is_finite(), "coincident neighbour produced {force:?}");
     }
 
@@ -334,23 +416,26 @@ mod tests {
             n(1, Vec2::new(10.0, 0.0), Vec2::new(100.0, 0.0)),
             n(2, Vec2::new(0.0, 10.0), Vec2::new(100.0, 0.0)),
         ];
-        let force = alignment(Vec2::new(0.0, 100.0), &neighbours);
+        let force = alignment(Vec2::new(0.0, 100.0), &neighbours, 200.0);
         assert!(force.x > 0.0, "should steer toward +X, got {force:?}");
     }
 
     #[test]
     fn alignment_of_no_neighbors_is_zero() {
-        assert_eq!(alignment(Vec2::new(1.0, 0.0), &[]), Vec2::ZERO);
+        assert_eq!(alignment(Vec2::new(1.0, 0.0), &[], 200.0), Vec2::ZERO);
     }
 
-    /// With `vel = (0, 100)` and a neighbour average of `(100, 0)`, both the
-    /// correct `average - vel` and a buggy bare `average` give `x > 0`, so a
-    /// sign-only check can't distinguish them. Assert the exact vector.
+    /// With `vel = (0, 100)` and a neighbour average of `(150, 0)`, both the
+    /// correct `desired - vel` and a buggy bare `desired` give `x > 0`, so a
+    /// sign-only check can't distinguish them. Assert the exact vector. The
+    /// neighbour's speed (150) is chosen equal to `max_speed` so
+    /// normalizing and rescaling reproduces it exactly, isolating the
+    /// `- vel` term the test is pinning.
     #[test]
-    fn alignment_subtracts_current_velocity_from_the_average() {
-        let neighbours = [n(1, Vec2::ZERO, Vec2::new(100.0, 0.0))];
-        let force = alignment(Vec2::new(0.0, 100.0), &neighbours);
-        assert!((force.x - 100.0).abs() < 1e-5, "got {force:?}");
+    fn alignment_subtracts_current_velocity_from_the_desired_velocity() {
+        let neighbours = [n(1, Vec2::ZERO, Vec2::new(150.0, 0.0))];
+        let force = alignment(Vec2::new(0.0, 100.0), &neighbours, 150.0);
+        assert!((force.x - 150.0).abs() < 1e-5, "got {force:?}");
         assert!((force.y - (-100.0)).abs() < 1e-5, "got {force:?}");
     }
 
@@ -360,37 +445,53 @@ mod tests {
             n(1, Vec2::new(20.0, 0.0), Vec2::ZERO),
             n(2, Vec2::new(30.0, 0.0), Vec2::ZERO),
         ];
-        let force = cohesion(Vec2::ZERO, &neighbours);
+        let force = cohesion(Vec2::ZERO, &neighbours, Vec2::ZERO, 200.0);
         assert!(force.x > 0.0, "should steer toward +X, got {force:?}");
     }
 
     #[test]
     fn cohesion_of_no_neighbors_is_zero() {
-        assert_eq!(cohesion(Vec2::ZERO, &[]), Vec2::ZERO);
+        assert_eq!(
+            cohesion(Vec2::ZERO, &[], Vec2::new(5.0, -5.0), 200.0),
+            Vec2::ZERO
+        );
     }
 
+    /// A non-zero `vel` proves this is an explicit early return (no cohesion
+    /// pull is needed when already at the centroid), not merely a `desired -
+    /// vel` that happens to cancel: a bare `Vec2::ZERO - vel` would equal
+    /// `-vel`, not zero, once `vel` is non-zero.
     #[test]
     fn cohesion_at_the_centroid_is_zero() {
         let neighbours = [
             n(1, Vec2::new(-10.0, 0.0), Vec2::ZERO),
             n(2, Vec2::new(10.0, 0.0), Vec2::ZERO),
         ];
-        let force = cohesion(Vec2::ZERO, &neighbours);
-        assert!(force.length() < 1e-5, "expected ~zero, got {force:?}");
+        let force = cohesion(Vec2::ZERO, &neighbours, Vec2::new(50.0, -30.0), 200.0);
+        assert_eq!(
+            force,
+            Vec2::ZERO,
+            "no direction to normalize and no pull needed, regardless of vel"
+        );
     }
 
     /// Both existing cohesion tests use `pos = Vec2::ZERO`, where
     /// `centroid - 0 == centroid` hides a dropped `- pos`. Use a non-zero pos
-    /// and assert the exact expected vector.
+    /// and assert the exact expected vector, including the `- vel` term.
     #[test]
     fn cohesion_subtracts_position_from_the_centroid() {
         let neighbours = [
             n(1, Vec2::new(15.0, 5.0), Vec2::ZERO),
             n(2, Vec2::new(25.0, 5.0), Vec2::ZERO),
         ];
-        let force = cohesion(Vec2::new(5.0, 5.0), &neighbours);
-        assert!((force.x - 15.0).abs() < 1e-5, "got {force:?}");
-        assert!(force.y.abs() < 1e-5, "got {force:?}");
+        let force = cohesion(
+            Vec2::new(5.0, 5.0),
+            &neighbours,
+            Vec2::new(0.0, 100.0),
+            150.0,
+        );
+        assert!((force.x - 150.0).abs() < 1e-5, "got {force:?}");
+        assert!((force.y - (-100.0)).abs() < 1e-5, "got {force:?}");
     }
 
     const BOUNDS: Vec2 = Vec2::new(1000.0, 800.0);
