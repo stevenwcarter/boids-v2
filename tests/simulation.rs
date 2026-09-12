@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use boid_flocking_v2::SimulationPlugin;
-use boid_flocking_v2::boid::{Boid, Velocity, WorldBounds};
+use boid_flocking_v2::boid::{Boid, SimPaused, StepOnce, Velocity, WorldBounds};
 use boid_flocking_v2::config::SimConfig;
 
 /// Build a headless app and run its `Startup` schedule.
@@ -357,6 +357,139 @@ fn the_same_seed_produces_an_identical_simulation() {
     tick(&mut b, 120);
 
     assert_eq!(snapshot(&mut a), snapshot(&mut b));
+}
+
+/// The regression test for the pause bug fixed alongside this test: before
+/// the fix, `integrate_positions` was registered in `Update` with no run
+/// condition of its own, so pausing only stopped `FixedUpdate` (steering)
+/// while position integration kept consuming the last-computed velocities
+/// every frame -- 220 world units of drift (exactly `max_speed`) over 60
+/// paused frames, pinning every boid against the edge clamp within a few
+/// seconds. Pause now works through `Time<Virtual>` (see
+/// `boid::sync_pause_state`), which zeroes the frame delta `integrate_positions`
+/// reads, so this asserts no motion **at all**, not merely reduced motion.
+#[test]
+fn pausing_stops_all_position_motion() {
+    let mut app = headless(SimConfig {
+        boids: 50,
+        seed: 5,
+        ..Default::default()
+    });
+    app.world_mut().resource_mut::<SimPaused>().0 = true;
+
+    let snapshot = |app: &mut App| -> Vec<[f32; 3]> {
+        let mut query = app.world_mut().query_filtered::<&Transform, With<Boid>>();
+        query
+            .iter(app.world())
+            .map(|t| [t.translation.x, t.translation.y, t.translation.z])
+            .collect()
+    };
+
+    let before = snapshot(&mut app);
+    tick(&mut app, 60);
+    let after = snapshot(&mut app);
+
+    assert_eq!(
+        before, after,
+        "no boid's Transform should change at all while paused"
+    );
+}
+
+/// Single-stepping a paused simulation must move every boid by exactly one
+/// fixed tick's worth of motion (velocity after that tick's steering, times
+/// one fixed timestep), then freeze again -- not leave positions untouched
+/// (single-step would be meaningless) and not resume free-running motion.
+#[test]
+fn single_step_advances_positions_by_exactly_one_tick_then_freezes_again() {
+    let mut app = headless(SimConfig {
+        boids: 50,
+        seed: 5,
+        ..Default::default()
+    });
+    let timestep_secs = app
+        .world()
+        .resource::<Time<Fixed>>()
+        .timestep()
+        .as_secs_f32();
+    let half = app.world().resource::<WorldBounds>().0 / 2.0;
+    app.world_mut().resource_mut::<SimPaused>().0 = true;
+
+    let snapshot = |app: &mut App| -> Vec<(Vec3, Vec2)> {
+        let mut query = app
+            .world_mut()
+            .query_filtered::<(&Transform, &Velocity), With<Boid>>();
+        query
+            .iter(app.world())
+            .map(|(t, v)| (t.translation, v.0))
+            .collect()
+    };
+
+    // A frozen frame while paused, before ever stepping: nothing moves.
+    let before = snapshot(&mut app);
+    tick(&mut app, 1);
+    assert_eq!(snapshot(&mut app), before, "a paused frame moved a boid");
+
+    // Single-step: exactly one tick of steering, then exactly one tick's
+    // worth of position integration.
+    app.world_mut().resource_mut::<StepOnce>().0 = true;
+    tick(&mut app, 1);
+    let after_step = snapshot(&mut app);
+
+    assert_ne!(
+        after_step, before,
+        "a single step must actually move something"
+    );
+    for ((before_pos, _), (after_pos, after_vel)) in before.iter().zip(after_step.iter()) {
+        // Match `integrate_positions`'s own edge clamp exactly, so a boid
+        // that happens to integrate past the world bounds on this one tick
+        // doesn't produce a false failure here.
+        let mut expected = *before_pos + (*after_vel * timestep_secs).extend(0.0);
+        expected.x = expected.x.clamp(-half.x, half.x);
+        expected.y = expected.y.clamp(-half.y, half.y);
+        assert!(
+            (expected - *after_pos).length() < 1e-3,
+            "expected {expected:?}, got {after_pos:?} (one tick of velocity {after_vel:?} times {timestep_secs}s)"
+        );
+    }
+
+    // Frozen again: the step must not repeat, and the simulation must not
+    // resume free-running motion.
+    tick(&mut app, 5);
+    assert_eq!(
+        snapshot(&mut app),
+        after_step,
+        "the simulation must be paused again after a single step"
+    );
+}
+
+/// Unpausing must let both steering and position integration resume.
+#[test]
+fn unpausing_resumes_motion() {
+    let mut app = headless(SimConfig {
+        boids: 50,
+        seed: 5,
+        ..Default::default()
+    });
+    app.world_mut().resource_mut::<SimPaused>().0 = true;
+    tick(&mut app, 10);
+
+    let snapshot = |app: &mut App| -> Vec<[f32; 2]> {
+        let mut query = app.world_mut().query_filtered::<&Transform, With<Boid>>();
+        query
+            .iter(app.world())
+            .map(|t| [t.translation.x, t.translation.y])
+            .collect()
+    };
+    let paused_positions = snapshot(&mut app);
+
+    app.world_mut().resource_mut::<SimPaused>().0 = false;
+    tick(&mut app, 10);
+    let resumed_positions = snapshot(&mut app);
+
+    assert_ne!(
+        paused_positions, resumed_positions,
+        "motion should resume once unpaused"
+    );
 }
 
 #[test]

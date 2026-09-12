@@ -89,7 +89,8 @@ pub struct Cli {
     #[arg(long, default_value = "#0b0e14", value_parser = parse_hex_colour)]
     pub background: u32,
 
-    /// RNG seed. The same seed always produces the same simulation.
+    /// RNG seed. Same seed => same initial flock and steering dynamics; see
+    /// README's "Determinism" section for what this does and doesn't pin.
     #[arg(long)]
     pub seed: Option<u64>,
 

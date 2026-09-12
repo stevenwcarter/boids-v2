@@ -34,7 +34,11 @@ behaviour can be explored without recompiling.
    own randomness adds no `getrandom` edge and exactly one `rand_core`.
 6. `cargo clippy --all-targets -- -D warnings` and `cargo fmt --all --check`
    are clean.
-7. Two runs with the same `--seed` produce identical simulations.
+7. Two runs with the same `--seed` reproduce the same initial flock and the
+   same steering dynamics tick-for-tick. The windowed binary's exact on-screen
+   trajectories additionally depend on frame pacing (see "Why the split"
+   below), so only a fixed-pacing headless run — as `tests/simulation.rs` uses
+   — is bit-for-bit reproducible.
 
 ---
 
@@ -205,7 +209,7 @@ Components:
 ```rust
 /// Marker for a flocking agent. Required components pull in the rest.
 #[derive(Component)]
-#[require(Velocity, Transform, Visibility)]
+#[require(Velocity, PaletteIndex, Transform, Visibility)]
 pub struct Boid;
 
 /// Linear velocity in world units per second.
@@ -254,6 +258,7 @@ future WASM build can drive it from the canvas size with no other change.
 pub enum SimSet {
     BuildGrid,
     Steer,
+    EndTick,
 }
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -265,13 +270,19 @@ pub enum FrameSet {
 ```
 
 **`FixedUpdate`** — runs at `--tick-hz` (default 60), configured with
-`Time::<Fixed>::from_hz()`. Gated by
-`.run_if(not(sim_paused).or(step_requested))`.
+`Time::<Fixed>::from_hz()`. The `SimSet` chain is additionally gated by
+`.run_if(not(sim_paused).or(step_requested))`, which is what keeps
+`flocking.rs`'s own unit tests (built without the `Time<Virtual>` wiring
+below) meaningful; in the production app, pausing `Time<Virtual>` (see
+"Input" below) stops the schedule from accumulating ticks at all before that
+condition is ever evaluated.
 
 1. `SimSet::BuildGrid` — clear and refill the spatial grid.
 2. `SimSet::Steer` — compute steering, write `Velocity`.
+3. `SimSet::EndTick` — consume a single-step request, so it cannot affect
+   whether `BuildGrid`/`Steer` ran this tick.
 
-`BuildGrid.before(Steer)`, chained explicitly.
+`(BuildGrid, Steer, EndTick).chain()`.
 
 **`Update`** — runs every frame.
 
@@ -297,7 +308,19 @@ and steering) is framerate-independent at a fixed 60 Hz, while cheap
 presentation work (position integration, rotation, colour) runs every frame
 for smooth motion. Position integration uses the frame `delta_secs` against a
 velocity that only changes at 60 Hz, which is standard fixed-logic /
-variable-render and introduces no drift.
+variable-render — **but it is not drift-free.** A frame that straddles a
+fixed-tick boundary integrates the *whole* frame at the post-tick velocity, so
+the exact trajectory depends on how frame boundaries happen to interleave with
+tick boundaries. The error is proportional to `frame_time * (velocity change
+per tick)`: measured at production scale (1280×720, 2 simulated seconds, same
+seed and total tick count) it reached roughly 155 world units of divergence
+between runs paced at 1 vs. 2 ticks per frame. With `--vsync false`, where
+frame times vary continuously, two same-seed windowed runs will visibly
+diverge within seconds as a result. Moving integration into `FixedUpdate` with
+render-side interpolation would remove this, at the cost of a larger
+scheduling change that is out of scope here — see success criterion 7 and
+README's "Determinism" section for what the seed actually guarantees given
+this.
 
 ---
 
@@ -366,12 +389,18 @@ of neighbours, and the relevant config values, returning a `Vec2` steering
 force. The Bevy system is a thin loop that calls them and integrates.
 
 ```rust
-pub fn separation(pos: Vec2, neighbours: &[Agent], radius: f32) -> Vec2;
-pub fn alignment(vel: Vec2, neighbours: &[Agent]) -> Vec2;
-pub fn cohesion(pos: Vec2, neighbours: &[Agent]) -> Vec2;
+pub fn separation(pos: Vec2, neighbours: &[Agent], separation_radius: f32, vel: Vec2, max_speed: f32) -> Vec2;
+pub fn alignment(vel: Vec2, neighbours: &[Agent], max_speed: f32) -> Vec2;
+pub fn cohesion(pos: Vec2, neighbours: &[Agent], vel: Vec2, max_speed: f32) -> Vec2;
 pub fn edge_steer(pos: Vec2, bounds: Vec2, margin: f32, strength: f32) -> Vec2;
 pub fn pointer_force(pos: Vec2, pointer: Vec2, radius: f32, strength: f32, mode: PointerMode) -> Vec2;
 ```
+
+`separation`, `alignment` and `cohesion` each take `vel`/`max_speed` because
+they return a Reynolds-form *desired velocity minus current velocity*, not a
+raw positional or 1/distance push — see "The three steering rules must stay
+in commensurate units" under "Invariants this design depends on" below for
+why that parameter shape is load-bearing, not incidental.
 
 Per tick, per boid:
 
@@ -391,10 +420,14 @@ vel    = clamp_speed(vel, min_speed, max_speed)
 collapsed to exactly zero is given `min_speed` in an arbitrary but
 deterministic direction rather than producing `NaN` from `normalize()`.
 
-**Separation** is weighted by inverse distance, so a very close neighbour
-pushes much harder than one at the edge of the separation radius. This is what
-stops boids from clumping into a single point, which naive unweighted
-separation does.
+**Separation** accumulates each neighbour's push weighted by inverse-*square*
+distance, so a very close neighbour dominates the *direction* of the
+accumulated push far more than one at the edge of the separation radius — a
+plain inverse-distance weighting lets a near and a far neighbour pulling in
+opposite directions cancel out, which inverse-square weighting does not. The
+accumulated direction is then normalized and scaled to `max_speed` before
+subtracting `vel` (the Reynolds form above), which is what stops boids from
+clumping into a single point.
 
 **Edge steering** applies a force proportional to how far inside the margin
 band the boid is — zero at the margin, `edge_turn_strength` at the wall —
@@ -441,9 +474,29 @@ only and there is no `AssetServer` round-trip in the browser.
 Cursor position is converted with `Camera::viewport_to_world_2d`. When the
 cursor is outside the window the pointer force is simply absent.
 
-Pause is a `run_if` run condition on the `FixedUpdate` sets, so rendering and
-input keep running while the simulation is frozen — which is the point of
-pausing next to a gizmo overlay.
+Pause is enforced through `Time<Virtual>`: `SimPaused` is mirrored onto
+`Time<Virtual>`'s own pause flag every frame, before `TimeSystems` computes
+that frame's delta. A paused `Time<Virtual>` reports a zero delta both for the
+generic `Time` resource (which position integration reads) and for itself
+(which `run_fixed_main_schedule` accumulates into `Time<Fixed>`'s overstep, so
+a paused simulation never runs a `FixedUpdate` tick at all) — one mechanism
+stops both schedules. Single-stepping forces that frame's `Time<Virtual>`
+delta to exactly one fixed timestep instead (in
+`RunFixedMainLoopSystems::BeforeFixedMainLoop`, after `TimeSystems` has
+already computed the paused zero delta), so `FixedUpdate` runs exactly once
+and position integration advances by exactly one tick's worth of motion.
+Rendering and input keep running throughout, unaffected by either — which is
+the point of pausing next to a gizmo overlay.
+
+An earlier version of this design gated `integrate_positions` directly with a
+`run_if` on the same pause/step state. That does not work: `RunFixedMainLoop`
+(and the `StepOnce`-clearing system inside it) runs before `Update` within a
+frame, so by the time `Update`'s run condition was evaluated, a single-step
+request had already been consumed — steering would run but nothing would
+move. See `docs/bevy-learnings.md` for the full diagnosis. `flocking.rs`'s
+`SimSet` chain keeps its own `run_if` on this same state regardless, which is
+what its unit tests (built without the `Time<Virtual>` wiring above) exercise
+directly.
 
 ## Debug overlay
 
@@ -471,10 +524,10 @@ All flags have defaults; none are required.
 | `--min-speed <U/S>` | 80.0 | Speed clamp, lower |
 | `--max-force <U/S²>` | 400.0 | Per-tick steering clamp |
 | `--perception-radius <U>` | 45.0 | Neighbour search radius |
-| `--separation-radius <U>` | 35.0 | Crowding radius |
-| `--separation-weight <F>` | 2.2 | Rule weight |
+| `--separation-radius <U>` | 40.0 | Crowding radius |
+| `--separation-weight <F>` | 2.0 | Rule weight |
 | `--alignment-weight <F>` | 1.0 | Rule weight |
-| `--cohesion-weight <F>` | 0.8 | Rule weight |
+| `--cohesion-weight <F>` | 0.6 | Rule weight |
 | `--edge-margin <U>` | 120.0 | Width of the turn-back band |
 | `--edge-turn-strength <F>` | 400.0 | Force at the wall |
 | `--pointer-radius <U>` | 200.0 | Mouse influence radius |
@@ -486,11 +539,15 @@ All flags have defaults; none are required.
 | `--seed <U64>` | clock-derived | RNG seed |
 | `--vsync <BOOL>` | true | Present mode |
 
-`--separation-radius`, `--separation-weight`, and `--cohesion-weight` were
-retuned from this spec's original values (`20.0`, `1.6`, `0.9`) during
-implementation (Task 13), after fixing the steering rules to return
-commensurate units — see "Invariants this design depends on" below and
-`docs/bevy-learnings.md`. The values above are current.
+`--separation-radius`, `--separation-weight`, and `--cohesion-weight` have
+been retuned twice since this spec's original values (`20.0`, `1.6`, `0.9`):
+once during implementation (Task 13) after fixing the steering rules to
+return commensurate units, and again after a 15-seed worst-case anti-overlap
+measurement showed the first retune still overlapped on some seeds — see
+"Invariants this design depends on" below and `docs/bevy-learnings.md` for
+the full history. **This table has already drifted from the shipped defaults
+at least once; always verify it against `src/config.rs`'s `Default` impl (or
+`cargo run -- --help`) rather than trusting it.**
 
 `SimConfig::validate()` returns `Result<(), ConfigError>` and rejects:
 

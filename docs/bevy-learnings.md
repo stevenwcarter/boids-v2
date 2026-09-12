@@ -109,6 +109,10 @@ there.
 | `ButtonInput::press` | `fn press(&mut self, input: T)` — sets `just_pressed` only if not already in `pressed` | `bevy_input-0.19.1/src/button_input.rs:149` |
 | `ButtonInput::clear` | `fn clear(&mut self)` — empties `just_pressed`/`just_released` only; **leaves `pressed` untouched** | `bevy_input-0.19.1/src/button_input.rs:252` |
 | `ButtonInput::reset` | `fn reset(&mut self, input: T)` — clears `pressed` + `just_pressed` + `just_released` for one input | `bevy_input-0.19.1/src/button_input.rs:234` |
+| `Time<Virtual>::pause`/`unpause`/`is_paused` | `fn pause(&mut self)` / `fn unpause(&mut self)` / `fn is_paused(&self) -> bool` — methods on `Time<Virtual>` specifically, not the generic `Time<T>` | `bevy_time-0.19.1/src/virt.rs:210-227` |
+| `Time<T>::advance_by` | `fn advance_by(&mut self, delta: Duration)` — sets `self.delta` directly (not additive to the *current* delta) and adds to `elapsed`; generic, works on `Time<Virtual>`/`Time<Fixed>`/etc, bypasses any pause-state check | `bevy_time-0.19.1/src/time.rs:223` |
+| `run_fixed_main_schedule` | `fn run_fixed_main_schedule(world: &mut World)` — reads `Time<Virtual>::delta()`, accumulates into `Time<Fixed>`'s overstep, runs `FixedMain` while `expend()` is true, then resyncs the generic `Time` resource from `Time<Virtual>` again | `bevy_time-0.19.1/src/fixed.rs:243` |
+| `RunFixedMainLoopSystems::BeforeFixedMainLoop` | a `SystemSet` in the `RunFixedMainLoop` schedule, ordered before `run_fixed_main_schedule`'s own `FixedMainLoop` set; `RunFixedMainLoop` itself runs after `First`/`PreUpdate` and before `Update` in `MainScheduleOrder`'s default order | `bevy_app-0.19.1/src/main_schedule.rs:225-227,330-335,402-446` |
 
 **`viewport_to_world_2d` and `Query::single` both return `Result`, not
 `Option`.** Easy to get wrong from older-Bevy muscle memory; both changed from
@@ -461,3 +465,73 @@ speed bucket actually changes, gated by the `PaletteIndex` component:
 writing it unconditionally every frame would mark every boid's material
 changed every frame and defeat Bevy's change-detection-based render batching
 for the entire flock, silently, with no compiler warning.
+
+## `run_if` on a system in `Update` cannot gate pause consistently with a `FixedUpdate` step request
+
+**Symptom (the project's Critical fix-wave bug):** `integrate_positions` was
+registered in `Update` with no run condition at all, so `SimPaused` stopped
+`FixedUpdate` steering but not per-frame position integration — 220 world
+units of drift (exactly `max_speed`) over 60 paused frames, boids pinned
+against the edge clamp within seconds.
+
+**The tempting fix does not work.** Adding `.run_if(simulation_should_run)`
+(the same condition gating the `FixedUpdate` `SimSet` chain) directly to
+`integrate_positions` breaks single-stepping. Verified in
+`bevy_app-0.19.1/src/main_schedule.rs`: `MainScheduleOrder`'s default order is
+`First, PreUpdate, RunFixedMainLoop, Update, PostUpdate, Last` — `RunFixedMainLoop`
+(which runs `FixedUpdate` zero-or-more times, and where `clear_step_request`
+consumes `StepOnce`) always completes *before* `Update` runs in the same
+frame. So on a single-step frame, `FixedUpdate` runs and clears `StepOnce`
+first, and only then does `Update` evaluate `simulation_should_run` — by which
+time `step.0` is already `false`. The boid would steer but never move.
+
+**The correct fix drives both schedules from one clock instead of gating two
+systems separately.** `Time<Virtual>` (`bevy_time-0.19.1/src/virt.rs`) is the
+resource both schedules already key off of:
+
+- `run_fixed_main_schedule` (`bevy_time-0.19.1/src/fixed.rs:243`) reads
+  `Time<Virtual>::delta()` to decide how many `FixedUpdate` ticks to run this
+  frame (`world.resource::<Time<Fixed>>().accumulate_overstep(delta)`, then
+  `while ...expend() { ... }`), and afterward resyncs the generic `Time`
+  resource from `Time<Virtual>` again
+  (`*world.resource_mut::<Time>() = world.resource::<Time<Virtual>>().as_generic();`).
+- `time_system` (`bevy_time-0.19.1/src/lib.rs:146`, in `First`'s `TimeSystems`
+  set) computes `Time<Virtual>`'s delta from `Time<Real>`'s raw delta via the
+  private `advance_with_raw_delta`, which zeroes the *effective* delta when
+  `Time<Virtual>::is_paused()` is true (`virt.rs:250`) — pausing does not stop
+  real time, it scales the virtual delta derived from it to zero.
+- Both `run_fixed_main_schedule` and `time_system`'s final resync feed the
+  *generic* `Time` resource that `integrate_positions` (`Res<Time>`) reads —
+  the same clock, not a second one.
+
+So: `Time<Virtual>::pause()`/`unpause()`/`is_paused()` (all on `Time<Virtual>`
+specifically, not the generic `Time<T>`, `virt.rs:210-227`) mirrored from
+`SimPaused` **in `First`, ordered `.before(bevy::time::TimeSystems)`** zeroes
+the delta both schedules read, with no one-frame lag (ordering before
+`TimeSystems` is what lets a pause requested before this `app.update()` call
+take effect on this exact frame, since `time_system` reads the flag before
+computing delta).
+
+Single-stepping needs a second, differently-timed system: forcing
+`Time<Virtual>`'s delta to exactly one `Time::<Fixed>>::timestep()` must
+happen *after* `TimeSystems` (so it overrides the zero delta `time_system`
+just computed, instead of being immediately clobbered by it) but *before*
+`run_fixed_main_schedule` reads it. `RunFixedMainLoopSystems::BeforeFixedMainLoop`
+(`bevy_app-0.19.1/src/main_schedule.rs:402`, in the `RunFixedMainLoop`
+schedule, which itself runs strictly after `First`) is exactly that hook —
+its own doc example is a variable-timestep system that needs to run once
+per frame, before the fixed loop consumes the frame's delta. `Time<T>::advance_by`
+(`bevy_time-0.19.1/src/time.rs:223`, generic, not `Virtual`-specific) sets
+`self.delta` directly and adds to `elapsed` — it bypasses the pause-state
+check inside `advance_with_raw_delta` entirely, which is exactly what a
+forced override needs.
+
+Net effect verified in `tests/simulation.rs`: pausing stops every boid's
+`Transform` from changing at all (not merely "moving less"); single-stepping
+moves every boid by exactly one tick's velocity times one fixed timestep,
+then the simulation freezes again; unpausing resumes both schedules. A
+`world.run_schedule(FixedUpdate)`-based test (bypassing `RunFixedMainLoop`
+and `Time<Virtual>` entirely, as `flocking.rs`'s own unit tests do) is
+unaffected by any of this and still needs its own `run_if` on the `SimSet`
+chain — the two mechanisms are complementary, not redundant, because they
+protect two different call paths into the same schedule.

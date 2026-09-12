@@ -48,9 +48,14 @@ Any flag from the table below can be appended after `--`, e.g.
 | `.` (period) | While paused, advance exactly one fixed simulation tick |
 | `G` | Toggle the gizmo debug overlay (perception/separation radii, velocity vectors, grid cells, edge margin band) |
 
-Rendering and input keep running while paused; only the fixed-tick simulation
-schedule stops, which is what makes single-stepping next to the debug overlay
-useful.
+Pausing stops `Time<Virtual>`, which zeroes the frame delta both schedules
+read: the fixed-tick steering schedule stops accumulating ticks, and per-frame
+position integration stops moving anything, so a paused flock is genuinely
+frozen. Rendering and input keep running regardless — the pointer, the gizmo
+toggle and single-stepping all still work — which is what makes single-stepping
+next to the debug overlay useful. Single-stepping advances `Time<Virtual>` by
+exactly one fixed tick for one frame, so both steering and position
+integration move by exactly one tick's worth before freezing again.
 
 ## Configuration
 
@@ -80,16 +85,32 @@ that added this README) — if it ever looks stale, regenerate it from
 | `--boid-size <U>` | `7` | Height of a boid's triangle in world units |
 | `--palette-steps <N>` | `16` | Number of discrete colours in the speed ramp |
 | `--background <HEX>` | `#0b0e14` | Background colour as RRGGBB hex; `#` and `0x` prefixes are accepted |
-| `--seed <U64>` | *(none — clock-derived at startup)* | RNG seed. The same seed always produces the same simulation |
+| `--seed <U64>` | *(none — clock-derived at startup)* | RNG seed. Same seed ⇒ same initial flock and steering dynamics (see "Determinism" below) |
 | `--vsync <BOOL>` | `true` | Cap the frame rate to the display refresh rate (`true`/`false`) |
 
 The seed actually used is printed to stdout on every run (`seed: …`), so a
-run without `--seed` can still be reproduced afterward. `SimConfig::validate()`
-rejects a handful of nonsensical combinations before the window opens — e.g.
-`--separation-radius` greater than `--perception-radius`, `--min-speed`
-greater than `--max-speed`, zero `--boids`, or a non-finite value — with a
-message on stderr and exit code 2, rather than panicking inside a running
-system.
+run without `--seed` can still be reproduced afterward — subject to the
+"Determinism" caveat below. `SimConfig::validate()` rejects a handful of
+nonsensical combinations before the window opens — e.g. `--separation-radius`
+greater than `--perception-radius`, `--min-speed` greater than `--max-speed`,
+zero `--boids`, or a non-finite value — with a message on stderr and exit code
+2, rather than panicking inside a running system.
+
+### Determinism
+
+The seed pins the initial flock (spawn positions, headings, speeds) and the
+steering dynamics: `tests/simulation.rs`'s headless tests, which pace ticks
+explicitly rather than from a wall clock, are bit-for-bit reproducible for a
+given seed. **The windowed binary is not**: position integration
+(`integrate_positions` in `src/boid.rs`) runs every rendered frame against the
+velocity last computed at the fixed tick rate, so a frame that straddles a
+tick boundary integrates the whole frame at the post-tick velocity. The
+resulting error is proportional to frame time, negligible frame-to-frame but
+accumulating — with `--vsync false`, where frame times vary continuously, two
+windowed runs with the same seed will visibly diverge within seconds.
+Interpolating rendered position instead of integrating it directly would
+remove this, at the cost of a larger scheduling change; see the design spec's
+"Why the split" section for the full reasoning.
 
 ## Build configuration
 

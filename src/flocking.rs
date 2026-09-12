@@ -710,6 +710,31 @@ mod tests {
         );
     }
 
+    /// `build_grid` rebuilds from scratch, rather than just clearing, when
+    /// `WorldBounds` (or the derived cell size) has changed since the last
+    /// tick -- otherwise a window resize leaves the grid's column/row layout
+    /// stale against the new bounds. Untested before this: a bug here would
+    /// only surface as boids failing to find nearby neighbours after a
+    /// resize, easy to miss in a visual check.
+    #[test]
+    fn build_grid_rebuilds_when_world_bounds_change() {
+        let mut app = sim_app(SimConfig::default());
+        app.world_mut()
+            .spawn((Boid, Velocity(Vec2::X * 100.0), Transform::default()));
+        tick(&mut app, 1);
+        let original_bounds = app.world().resource::<Grid>().0.bounds();
+
+        let new_bounds = Vec2::new(original_bounds.x * 2.0, original_bounds.y * 2.0);
+        app.world_mut().resource_mut::<WorldBounds>().0 = new_bounds;
+        tick(&mut app, 1);
+
+        assert_eq!(
+            app.world().resource::<Grid>().0.bounds(),
+            new_bounds,
+            "the grid must follow WorldBounds after it changes"
+        );
+    }
+
     #[test]
     fn steering_changes_velocity() {
         let mut app = sim_app(SimConfig::default());
@@ -769,6 +794,60 @@ mod tests {
         assert!(v.is_finite(), "velocity became {v:?}");
     }
 
+    /// `pointer_force` itself has unit tests above, but nothing previously
+    /// exercised it through `steer_boids`: no test ever set `Pointer`, so the
+    /// `if let (Some(cursor), Some(mode))` branch was dead in the suite
+    /// despite being one of the two headline interactions.
+    #[test]
+    fn steering_pulls_a_boid_toward_an_attracting_cursor() {
+        let mut app = sim_app(SimConfig::default());
+        let id = app
+            .world_mut()
+            .spawn((
+                Boid,
+                Velocity(Vec2::ZERO),
+                Transform::from_xyz(50.0, 0.0, 0.0),
+            ))
+            .id();
+        {
+            let mut pointer = app.world_mut().resource_mut::<Pointer>();
+            pointer.world_pos = Some(Vec2::ZERO);
+            pointer.mode = Some(PointerMode::Attract);
+        }
+
+        tick(&mut app, 1);
+        let velocity = app.world().get::<Velocity>(id).unwrap().0;
+        assert!(
+            velocity.x < 0.0,
+            "an attracting cursor at the origin should pull a boid at +X inward, got {velocity:?}"
+        );
+    }
+
+    #[test]
+    fn steering_pushes_a_boid_away_from_a_repelling_cursor() {
+        let mut app = sim_app(SimConfig::default());
+        let id = app
+            .world_mut()
+            .spawn((
+                Boid,
+                Velocity(Vec2::ZERO),
+                Transform::from_xyz(50.0, 0.0, 0.0),
+            ))
+            .id();
+        {
+            let mut pointer = app.world_mut().resource_mut::<Pointer>();
+            pointer.world_pos = Some(Vec2::ZERO);
+            pointer.mode = Some(PointerMode::Repel);
+        }
+
+        tick(&mut app, 1);
+        let velocity = app.world().get::<Velocity>(id).unwrap().0;
+        assert!(
+            velocity.x > 0.0,
+            "a repelling cursor at the origin should push a boid at +X outward, got {velocity:?}"
+        );
+    }
+
     #[test]
     fn pausing_stops_the_simulation() {
         let mut app = sim_app(SimConfig::default());
@@ -808,11 +887,16 @@ mod tests {
             Velocity(Vec2::Y * 100.0),
             Transform::from_xyz(10.0, 0.0, 0.0),
         ));
+        let before = app.world().get::<Velocity>(id).unwrap().0;
         app.world_mut().resource_mut::<SimPaused>().0 = true;
         app.world_mut().resource_mut::<StepOnce>().0 = true;
 
         tick(&mut app, 1);
         let after_step = app.world().get::<Velocity>(id).unwrap().0;
+        assert_ne!(
+            after_step, before,
+            "the single step must actually steer the boid, not merely consume the request"
+        );
         assert!(
             !app.world().resource::<StepOnce>().0,
             "StepOnce must consume itself"

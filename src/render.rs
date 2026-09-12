@@ -47,7 +47,7 @@ pub fn setup_boid_assets(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
-    // A slim isoceles triangle pointing along +Y. The heading system relies on
+    // A slim isosceles triangle pointing along +Y. The heading system relies on
     // that orientation; see `orient_to_heading`.
     let height = config.boid_size;
     let half_width = config.boid_size * 0.38;
@@ -242,6 +242,100 @@ mod tests {
                 .unwrap()
                 .rotation
                 .is_finite()
+        );
+    }
+
+    /// Records, once per frame, which entities' `MeshMaterial2d` changed that
+    /// frame -- a probe for the invariant `recolour_by_speed` exists to
+    /// uphold: writing the handle unconditionally would mark every boid
+    /// changed every frame and defeat change detection in render extraction.
+    #[derive(Resource, Default)]
+    struct ChangedMaterials(Vec<Entity>);
+
+    fn record_material_changes(
+        mut changed: ResMut<ChangedMaterials>,
+        query: Query<Entity, Changed<MeshMaterial2d<ColorMaterial>>>,
+    ) {
+        changed.0 = query.iter().collect();
+    }
+
+    /// `MinimalPlugins` alone has no `Assets<Mesh>`/`Assets<ColorMaterial>`
+    /// (no `AssetPlugin`), so `setup_boid_assets` needs both `AssetPlugin`
+    /// and an explicit `init_asset::<T>()` per asset type -- the concrete
+    /// registration `DefaultPlugins`' render plugins normally do.
+    #[test]
+    fn recolour_only_marks_material_changed_when_the_bucket_actually_changes() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<ColorMaterial>()
+            .insert_resource(SimConfig::default())
+            .init_resource::<ChangedMaterials>()
+            .add_systems(Startup, setup_boid_assets)
+            .add_systems(Update, (recolour_by_speed, record_material_changes).chain());
+
+        app.update(); // Startup: build BoidAssets. No boids exist yet.
+
+        let config = SimConfig::default();
+        let bottom_bucket_speed = config.min_speed;
+        let top_bucket_speed = config.max_speed;
+        let (initial_material, top_bucket) = {
+            let assets = app.world().resource::<BoidAssets>();
+            let steps = assets.palette.len();
+            (
+                assets.palette[0].clone(),
+                speed_bucket(top_bucket_speed, config.min_speed, config.max_speed, steps),
+            )
+        };
+        assert_ne!(
+            top_bucket, 0,
+            "the test needs two distinct buckets to exercise"
+        );
+
+        let unchanged = app
+            .world_mut()
+            .spawn((
+                Boid,
+                Velocity(Vec2::new(bottom_bucket_speed, 0.0)),
+                PaletteIndex(0),
+                MeshMaterial2d(initial_material.clone()),
+            ))
+            .id();
+        let changing = app
+            .world_mut()
+            .spawn((
+                Boid,
+                Velocity(Vec2::new(bottom_bucket_speed, 0.0)),
+                PaletteIndex(0),
+                MeshMaterial2d(initial_material),
+            ))
+            .id();
+
+        // Settle past the frame in which these freshly-spawned components
+        // themselves read as "changed", then confirm a quiescent frame (no
+        // bucket transition for either boid) reports no changes at all.
+        app.update();
+        app.update();
+        assert!(
+            app.world().resource::<ChangedMaterials>().0.is_empty(),
+            "a settled frame with no bucket transition must not report any \
+             material as changed"
+        );
+
+        app.world_mut().get_mut::<Velocity>(changing).unwrap().0 = Vec2::new(top_bucket_speed, 0.0);
+        app.update();
+
+        let changed = &app.world().resource::<ChangedMaterials>().0;
+        assert!(
+            !changed.contains(&unchanged),
+            "a boid whose speed bucket did not change must not have its \
+             material marked changed"
+        );
+        assert!(
+            changed.contains(&changing),
+            "a boid whose speed bucket changed must have its material \
+             marked changed"
         );
     }
 }

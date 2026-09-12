@@ -45,7 +45,18 @@ pub struct SimulationPlugin {
 }
 
 impl SimulationPlugin {
+    /// # Panics
+    ///
+    /// Panics with [`SimConfig::validate`]'s error message if `config` is
+    /// invalid. `main` also validates before ever reaching this point, so a
+    /// native run exits cleanly with a message and code 2 instead -- this
+    /// guards a library consumer that builds a `SimulationPlugin` directly
+    /// (skipping `main`/[`run`]) from a confusing panic deep inside
+    /// `spawn_boids` instead (e.g. an empty `random_range` from `width: 0.0`).
     pub fn new(config: SimConfig) -> Self {
+        if let Err(error) = config.validate() {
+            panic!("invalid SimConfig: {error}");
+        }
         Self { config }
     }
 }
@@ -80,7 +91,18 @@ impl Plugin for SimulationPlugin {
 ///
 /// Layers `DefaultPlugins`, rendering, input handling and the debug overlay
 /// on top of [`SimulationPlugin`], then spawns the camera and starts the loop.
+///
+/// # Panics
+///
+/// Panics with [`SimConfig::validate`]'s error message if `config` is
+/// invalid, before any window or `App` is built. `main` already validates and
+/// exits cleanly instead; this is for a library consumer that calls `run`
+/// directly.
 pub fn run(config: SimConfig) {
+    if let Err(error) = config.validate() {
+        panic!("invalid SimConfig: {error}");
+    }
+
     let clear = Color::srgb_u8(
         (config.background >> 16) as u8,
         (config.background >> 8) as u8,
@@ -116,4 +138,29 @@ pub fn run(config: SimConfig) {
 
 fn spawn_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "invalid SimConfig")]
+    fn simulation_plugin_new_rejects_an_invalid_config() {
+        let _ = SimulationPlugin::new(SimConfig {
+            width: 0.0,
+            ..Default::default()
+        });
+    }
+
+    /// `run` validates before building any `App`/window, so this panics
+    /// immediately and is safe to exercise directly in a headless test.
+    #[test]
+    #[should_panic(expected = "invalid SimConfig")]
+    fn run_rejects_an_invalid_config_before_building_an_app() {
+        run(SimConfig {
+            width: 0.0,
+            ..Default::default()
+        });
+    }
 }

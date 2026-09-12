@@ -4,6 +4,7 @@
 use core::f32::consts::TAU;
 
 use bevy::prelude::*;
+use bevy::time::TimeSystems;
 use rand::RngExt;
 use rand_chacha::ChaCha8Rng;
 
@@ -42,12 +43,31 @@ pub struct Grid(pub SpatialGrid);
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct WorldBounds(pub Vec2);
 
-/// Whether the simulation is paused. Steering and integration systems both
-/// check this before touching a boid.
+/// Whether the simulation is paused.
+///
+/// Neither steering nor position integration reads this directly. Instead
+/// [`sync_pause_state`] mirrors it onto `Time<Virtual>`'s own pause flag every
+/// frame, before `TimeSystems` computes that frame's delta: a paused
+/// `Time<Virtual>` reports a zero delta both for the generic `Time` resource
+/// (which [`integrate_positions`] reads) and for itself (which
+/// `run_fixed_main_schedule` accumulates into `Time<Fixed>`'s overstep, so a
+/// paused simulation never runs a `FixedUpdate` tick at all). One resource,
+/// one enforcement point, covering both schedules -- see
+/// `docs/bevy-learnings.md` for why a `run_if` gate directly on
+/// `integrate_positions` does not work.
+///
+/// `flocking.rs`'s `SimSet` chain also carries its own `run_if` reading this
+/// resource directly; that is what keeps its unit tests (built without
+/// `boid::plugin`, and so without the `Time<Virtual>` wiring here) meaningful.
 #[derive(Resource, Debug, Default)]
 pub struct SimPaused(pub bool);
 
 /// Set for exactly one tick when the user single-steps a paused simulation.
+///
+/// [`apply_step_request`] forces that one tick's worth of `Time<Virtual>`
+/// delta so the fixed schedule runs exactly once and position integration
+/// advances by exactly one tick's worth of motion;
+/// `flocking::clear_step_request` consumes the flag inside that same tick.
 #[derive(Resource, Debug, Default)]
 pub struct StepOnce(pub bool);
 
@@ -114,16 +134,66 @@ pub fn integrate_positions(
     }
 }
 
-/// Registers this module's startup spawn and the resources the rest of the
-/// simulation reads and writes. `Grid` and `WorldBounds` are seeded by the
-/// caller before this runs: `Grid` has no meaningful `Default`, while
-/// `WorldBounds` derives one but `Vec2::ZERO` is a useless world extent.
+/// Mirror [`SimPaused`] onto `Time<Virtual>`'s own pause flag.
+///
+/// Runs in `First`, ordered before `TimeSystems`, so a pause requested at any
+/// point up to the end of the previous frame is already in effect by the time
+/// `time_system` computes this frame's delta -- no one-frame lag between
+/// toggling [`SimPaused`] and motion actually stopping.
+pub fn sync_pause_state(paused: Res<SimPaused>, mut time: ResMut<Time<Virtual>>) {
+    if paused.0 {
+        time.pause();
+    } else {
+        time.unpause();
+    }
+}
+
+/// While single-stepping, force this frame's `Time<Virtual>` delta to exactly
+/// one fixed timestep.
+///
+/// Runs in `RunFixedMainLoopSystems::BeforeFixedMainLoop`, which is after
+/// `First` (so this overrides, rather than is overwritten by,
+/// [`sync_pause_state`]'s zero-delta pause) and before `run_fixed_main_schedule`
+/// reads `Time::<Virtual>>::delta()` to decide how many fixed ticks to run
+/// this frame. Forcing that delta to exactly one timestep makes it accumulate
+/// exactly one tick of overstep -- `FixedUpdate` runs exactly once -- and,
+/// since `run_fixed_main_schedule` resyncs the generic `Time` resource from
+/// `Time<Virtual>` again once it is done, `Update`'s [`integrate_positions`]
+/// sees that same one-timestep delta and moves every boid by exactly one
+/// tick's worth of motion.
+///
+/// Only fires while actually paused: [`StepOnce`] carries no such guard of
+/// its own (`handle_keyboard` sets it on any Period press), and forcing the
+/// delta while running normally would freeze one frame's motion at exactly
+/// one timestep instead of the real elapsed time.
+pub fn apply_step_request(
+    paused: Res<SimPaused>,
+    step: Res<StepOnce>,
+    fixed: Res<Time<Fixed>>,
+    mut time: ResMut<Time<Virtual>>,
+) {
+    if paused.0 && step.0 {
+        time.advance_by(fixed.timestep());
+    }
+}
+
+/// Registers this module's startup spawn, the resources the rest of the
+/// simulation reads and writes, and the `Time<Virtual>` wiring that enforces
+/// [`SimPaused`]/[`StepOnce`] (see their doc comments). `Grid` and
+/// `WorldBounds` are seeded by the caller before this runs: `Grid` has no
+/// meaningful `Default`, while `WorldBounds` derives one but `Vec2::ZERO` is a
+/// useless world extent.
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<SimPaused>()
         .init_resource::<StepOnce>()
         .init_resource::<DebugOverlay>()
         .init_resource::<Pointer>()
-        .add_systems(Startup, spawn_boids);
+        .add_systems(Startup, spawn_boids)
+        .add_systems(First, sync_pause_state.before(TimeSystems))
+        .add_systems(
+            RunFixedMainLoop,
+            apply_step_request.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+        );
 }
 
 #[cfg(test)]
