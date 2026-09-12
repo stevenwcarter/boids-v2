@@ -4,4 +4,5 @@
 //! `main.rs` is a thin wrapper that parses the CLI and calls [`run`].
 
 pub mod config;
+pub mod flocking;
 pub mod spatial;
