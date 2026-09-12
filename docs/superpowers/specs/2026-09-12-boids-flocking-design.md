@@ -471,10 +471,10 @@ All flags have defaults; none are required.
 | `--min-speed <U/S>` | 80.0 | Speed clamp, lower |
 | `--max-force <U/S²>` | 400.0 | Per-tick steering clamp |
 | `--perception-radius <U>` | 45.0 | Neighbour search radius |
-| `--separation-radius <U>` | 20.0 | Crowding radius |
-| `--separation-weight <F>` | 1.6 | Rule weight |
+| `--separation-radius <U>` | 35.0 | Crowding radius |
+| `--separation-weight <F>` | 2.2 | Rule weight |
 | `--alignment-weight <F>` | 1.0 | Rule weight |
-| `--cohesion-weight <F>` | 0.9 | Rule weight |
+| `--cohesion-weight <F>` | 0.8 | Rule weight |
 | `--edge-margin <U>` | 120.0 | Width of the turn-back band |
 | `--edge-turn-strength <F>` | 400.0 | Force at the wall |
 | `--pointer-radius <U>` | 200.0 | Mouse influence radius |
@@ -485,6 +485,12 @@ All flags have defaults; none are required.
 | `--background <HEX>` | `#0b0e14` | Clear colour |
 | `--seed <U64>` | clock-derived | RNG seed |
 | `--vsync <BOOL>` | true | Present mode |
+
+`--separation-radius`, `--separation-weight`, and `--cohesion-weight` were
+retuned from this spec's original values (`20.0`, `1.6`, `0.9`) during
+implementation (Task 13), after fixing the steering rules to return
+commensurate units — see "Invariants this design depends on" below and
+`docs/bevy-learnings.md`. The values above are current.
 
 `SimConfig::validate()` returns `Result<(), ConfigError>` and rejects:
 
@@ -584,6 +590,20 @@ relies on it.
 7. **The triangle mesh points along `+Y`.** The heading rotation subtracts
    `FRAC_PI_2` to compensate. Changing the mesh orientation requires changing
    the rotation.
+8. **The three steering rules must stay in commensurate units.** `separation`,
+   `alignment` and `cohesion` are combined as a single weighted sum
+   (`accel = separation * separation_weight + alignment * alignment_weight +
+   cohesion * cohesion_weight`), so each rule must return the same kind of
+   quantity — currently a Reynolds-form desired-velocity-minus-current-velocity,
+   bounded by roughly `2 * max_speed`. This invariant was not identified when
+   this spec was written; it was discovered during implementation (Task 13)
+   after an earlier form — `separation` returning a `1/length` quantity while
+   `alignment`/`cohesion` returned velocity/position quantities — let
+   `separation_weight` lose to the other two rules by roughly 170:1 regardless
+   of its value, and boids overlapped at steady state as a result. See
+   `docs/bevy-learnings.md`'s "Steering rules must be commensurate" entry for
+   the full diagnosis. Anyone adding a new steering rule, or changing an
+   existing one's return value, must keep it in this same velocity frame.
 
 ---
 

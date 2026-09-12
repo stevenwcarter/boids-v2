@@ -1,26 +1,28 @@
 # Bevy 0.19 learnings
 
-A running log of concrete, **verified** facts about Bevy 0.19.1 discovered while
-building this project. This file is harvested at the end of the project into a
-`bevy-developer` agent and a `bevy-knowledge` skill, so:
+A consolidated, **verified** log of concrete facts about Bevy 0.19.1 discovered
+while building this project. Harvested into a `bevy-developer` agent
+(`~/.claude/agents/bevy-developer.md`) and a `bevy-knowledge` skill
+(`~/.claude/skills/bevy-knowledge/SKILL.md`).
 
-- **Only write things you have verified.** Cite the source: a path under
-  `~/.cargo/registry/src/*/bevy_*-0.19.1/`, an official example, or a compiler
-  error you actually saw. Do not record recollections.
-- **Record the correction, not just the fact.** "X is actually Y, I expected Z"
-  is far more useful downstream than "X is Y".
-- Append; do not rewrite other people's entries.
+- **Only what was verified made it into this file.** Every claim below cites a
+  path under `$R` (defined next), an official Bevy example, this project's own
+  source/commits, or a compiler error actually seen. Anything that could not be
+  traced to one of those was removed during the final consolidation pass
+  (Task 11), rather than kept as a plausible-sounding gap-filler.
+- **The correction is recorded, not just the final fact**, where a wrong turn
+  was informative — most importantly the `perception_radius` story below,
+  which cost real time precisely because the first fix (Task 9) treated a
+  symptom instead of the two actual root causes (Task 13).
 
 Registry root used below, abbreviated as `$R`:
 `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`
 
 ---
 
-## Verified during design (2026-09-12)
+## Feature profiles replaced the old à-la-carte feature list
 
-### Feature profiles replaced the old à-la-carte feature list
-
-`default = ["2d", "3d", "ui", "audio"]` (`$R/../bevy-0.19.1/Cargo.toml`).
+`default = ["2d", "3d", "ui", "audio"]` (`$R/bevy-0.19.1/Cargo.toml`).
 
 - `2d = ["default_app", "default_platform", "2d_bevy_render", "scene", "picking"]`
 - `default_platform` is where `bevy_winit`, `x11`, `wayland`, `webgl2`,
@@ -31,15 +33,24 @@ Registry root used below, abbreviated as `$R`:
 - `audio` is likewise no longer implied by the defaults.
 
 So `default-features = false, features = ["2d"]` is a legitimate, well-supported
-configuration — not a fragile hand-rolled feature set.
+configuration — not a fragile hand-rolled feature set. This project ships with
+exactly that profile (`Cargo.toml`) and never needed to widen it; `bevy_gizmos`
+(used by `src/debug.rs`) is already included in `2d`, at no extra cost.
 
-### Resources are components now, but you still don't derive `Component`
+## Resources are components now, but you still don't derive `Component`
 
 0.19 stores resources as components on singleton entities. Despite that,
 `#[derive(Resource)]` **no longer also derives `Component`**, and deriving both
 on the same type is the documented migration error. Derive `Resource` alone.
 
-### Required components, verified syntax
+Confirmed by reading `bevy_ecs_macros-0.19.1/src/resource.rs`: the
+`#[derive(Resource)]` expansion generates a full `Component` impl internally
+(`Resource: Component`, `bevy_ecs-0.19.1/src/resource.rs:87`) *and* the
+`Resource` marker impl — so hand-writing `impl Resource for T {}` to dodge the
+derive is not a viable shortcut; the derive macro does real work
+(`derive_component.impl_component`), not just marker-trait bookkeeping.
+
+## Required components
 
 `#[require(...)]` takes bare type names, and also supports an initialiser
 expression with `=` or a value-style path:
@@ -58,12 +69,11 @@ pub struct Sprite { /* ... */ }
 pub struct Camera2d;
 ```
 
-### `Mesh2d` requires only `Transform` at the type level
-
-`$R/bevy_mesh-0.19.1/src/components.rs:44` is just `#[require(Transform)]`.
-
-`Visibility` and `VisibilityClass` are **not** in that attribute — they are
-registered at runtime by a plugin:
+**The attribute under-reports what a component actually pulls in.** `Mesh2d`
+requires only `Transform` at the type level
+(`$R/bevy_mesh-0.19.1/src/components.rs:44` — just `#[require(Transform)]`).
+`Visibility` and `VisibilityClass` are *not* in that attribute; they are
+registered at runtime by a plugin instead:
 
 ```rust
 // $R/bevy_camera-0.19.1/src/visibility/mod.rs:502
@@ -71,43 +81,170 @@ registered at runtime by a plugin:
 .register_required_components::<Mesh2d, VisibilityClass>()
 ```
 
-Consequence: reading the `#[require]` attribute alone under-reports what a
-component pulls in. Grep for `register_required_components::<YourType` too.
-Practical upshot for us: spawning `Mesh2d` under `DefaultPlugins` gets
-visibility automatically, but a `MinimalPlugins` test app does **not** register
-it, and that is fine because nothing renders there.
+So reading `#[require]` alone is not sufficient — grep for
+`register_required_components::<YourType` too. Practical upshot for this
+project: spawning `Mesh2d` under `DefaultPlugins` (`src/render.rs`'s
+`attach_boid_visuals`) gets visibility automatically, but a `MinimalPlugins`
+test app does **not** register it, and that is fine because nothing renders
+there.
 
-### Verified signatures (do not guess these)
+## Verified signatures (do not guess these)
 
 | Item | Signature | Source |
 | --- | --- | --- |
-| `Time::<Fixed>::from_hz` | `fn from_hz(hz: f64) -> Self` | `bevy_time/src/fixed.rs:105` |
-| `Time::<Fixed>::timestep` | `fn timestep(&self) -> Duration` | `bevy_time/src/fixed.rs:~112` |
-| `Time::<Fixed>::accumulate_overstep` | `fn accumulate_overstep(&mut self, delta: Duration)` — doc-comment says "provided for use in tests" | `bevy_time/src/fixed.rs:~186` |
-| `Camera::viewport_to_world_2d` | `fn viewport_to_world_2d(&self, camera_transform: &GlobalTransform, viewport_position: Vec2) -> Result<Vec2, ViewportConversionError>` | `bevy_camera/src/camera.rs:709` |
-| `Query::par_iter_mut` | `fn par_iter_mut(&mut self) -> QueryParIter<'_, 's, D, F>` | `bevy_ecs/src/system/query.rs:1302` |
-| `Gizmos::circle_2d` | `fn circle_2d(&mut self, isometry: impl Into<Isometry2d>, radius: f32, color: impl Into<Color>)` | `bevy_gizmos/src/circles.rs:167` |
-| `Gizmos::rect_2d` | `fn rect_2d(&mut self, isometry: impl Into<Isometry2d>, size: Vec2, color: impl Into<Color>)` | `bevy_gizmos/src/gizmos.rs:902` |
-| `Gizmos::line_2d` | `fn line_2d(&mut self, start: Vec2, end: Vec2, color: impl Into<Color>)` | `bevy_gizmos/src/gizmos.rs:726` |
-| `World::run_schedule` | `fn run_schedule(&mut self, label: impl ScheduleLabel)` | `bevy_ecs/src/world/mod.rs:3922` |
+| `Time::<Fixed>::from_hz` | `fn from_hz(hz: f64) -> Self` | `bevy_time-0.19.1/src/fixed.rs:105` |
+| `Time::<Fixed>::timestep` | `fn timestep(&self) -> Duration` | `bevy_time-0.19.1/src/fixed.rs:114` |
+| `Time::<Fixed>::accumulate_overstep` | `fn accumulate_overstep(&mut self, delta: Duration)` — doc-comment says "provided for use in tests" | `bevy_time-0.19.1/src/fixed.rs:189` |
+| `Time::<Real>::update_with_instant` | `fn update_with_instant(&mut self, instant: Instant)` — first call ever only records a baseline, reports zero delta | `bevy_time-0.19.1/src/real.rs:99` |
+| `Time::<Real>::update_with_duration` | `fn update_with_duration(&mut self, duration: Duration)` | `bevy_time-0.19.1/src/real.rs:88` |
+| `Time::<Virtual>::DEFAULT_MAX_DELTA` | `Duration::from_millis(250)` — silently clamps any larger `ManualDuration` | `bevy_time-0.19.1/src/virt.rs:86` |
+| `Camera::viewport_to_world_2d` | `fn viewport_to_world_2d(&self, camera_transform: &GlobalTransform, viewport_position: Vec2) -> Result<Vec2, ViewportConversionError>` | `bevy_camera-0.19.1/src/camera.rs:709` |
+| `Query::single` | `fn single(&self) -> Result<ROQueryItem<'_, 's, D>, QuerySingleError>` — `Result`, not `Option` | `bevy_ecs-0.19.1/src/system/query.rs:2097` |
+| `Query::par_iter_mut` | `fn par_iter_mut(&mut self) -> QueryParIter<'_, 's, D, F>` | `bevy_ecs-0.19.1/src/system/query.rs:1302` |
+| `Gizmos::circle_2d` | `fn circle_2d(&mut self, isometry: impl Into<Isometry2d>, radius: f32, color: impl Into<Color>)` | `bevy_gizmos-0.19.1/src/circles.rs:167` |
+| `Gizmos::rect_2d` | `fn rect_2d(&mut self, isometry: impl Into<Isometry2d>, size: Vec2, color: impl Into<Color>)` | `bevy_gizmos-0.19.1/src/gizmos.rs:902` |
+| `Gizmos::line_2d` | `fn line_2d(&mut self, start: Vec2, end: Vec2, color: impl Into<Color>)` | `bevy_gizmos-0.19.1/src/gizmos.rs:726` |
+| `World::run_schedule` | `fn run_schedule(&mut self, label: impl ScheduleLabel)` | `bevy_ecs-0.19.1/src/world/mod.rs:3922` |
+| `WindowResolution::new` | `fn new(physical_width: u32, physical_height: u32) -> Self` — only integer/physical-pixel `From` impls exist (`(u32,u32)`, `[u32;2]`, `UVec2`); **no `From<(f32,f32)>`** | `bevy_window-0.19.1/src/window.rs:923,1044-1062` |
+| `ButtonInput::press` | `fn press(&mut self, input: T)` — sets `just_pressed` only if not already in `pressed` | `bevy_input-0.19.1/src/button_input.rs:149` |
+| `ButtonInput::clear` | `fn clear(&mut self)` — empties `just_pressed`/`just_released` only; **leaves `pressed` untouched** | `bevy_input-0.19.1/src/button_input.rs:252` |
+| `ButtonInput::reset` | `fn reset(&mut self, input: T)` — clears `pressed` + `just_pressed` + `just_released` for one input | `bevy_input-0.19.1/src/button_input.rs:234` |
 
-**`viewport_to_world_2d` returns `Result`, not `Option`.** Easy to get wrong;
-it changed from `Option` in an earlier release.
+**`viewport_to_world_2d` and `Query::single` both return `Result`, not
+`Option`.** Easy to get wrong from older-Bevy muscle memory; both changed from
+`Option` in an earlier release. This project's `track_pointer`
+(`src/input.rs`) and `sync_world_bounds`/`draw_debug_overlay` all use
+`let Ok(x) = q.single() else { ... }`, never `if let Some`.
 
 **2D gizmo positional args are `impl Into<Isometry2d>`, not `Vec2`.** A bare
-`Vec2` does convert, so `gizmos.circle_2d(pos, r, color)` compiles — but
-`Isometry2d::new(pos, rot)` is what you need the moment rotation matters.
+`Vec2` does convert, so `gizmos.circle_2d(pos, r, color)` compiles (used as-is
+in `src/debug.rs`) — but `Isometry2d::new(pos, rot)` is what you need the
+moment rotation matters.
 
-### `MinimalPlugins` contents (for headless tests)
+**`ButtonInput::press` + `clear` does not simulate two independent key taps.**
+`press` only marks `just_pressed` on the transition into `pressed`; `clear`
+never empties `pressed`. A test helper that does `press(key); app.update();
+clear();` and then calls itself again on the *same* key will see nothing on
+the second call, because the key is still `pressed` from the first tap. Use
+`reset(key)` instead of `clear()` in the helper to fully release the key
+between simulated taps. (`src/input.rs`'s test module; see the compiler/test
+failure transcript further down.)
+
+## `MinimalPlugins` contents (for headless tests)
 
 `$R/bevy_internal-0.19.1/src/default_plugins.rs:163`:
 `TaskPoolPlugin`, `FrameCountPlugin`, `TimePlugin`, `ScheduleRunnerPlugin`.
 
-`TimePlugin` is included, so `Time<Fixed>` exists in a `MinimalPlugins` app.
-`Fixed`, `Virtual`, `Real`, `Time` are all in `bevy_time::prelude`
-(`bevy_time/src/lib.rs:38`).
+Notably **absent**: `AssetPlugin`, `InputPlugin`, `WindowPlugin`,
+`RenderPlugin`. A plugin meant to be paired with `MinimalPlugins` in a headless
+test — this project's `SimulationPlugin` — must not register any system that
+needs `Assets<T>` or `ButtonInput<T>`; those only exist once `AssetPlugin`/
+`InputPlugin` (part of `DefaultPlugins`) are present. `src/lib.rs`'s
+`SimulationPlugin::build` deliberately calls only `boid::plugin` and
+`flocking::plugin`; `render::plugin`/`input::plugin`/`debug::plugin` are
+layered on separately by `run()`, verified by `tests/simulation.rs` pairing
+`SimulationPlugin` with bare `MinimalPlugins` and passing.
 
-### `getrandom` cannot be kept out of a Bevy graph
+`TimePlugin` **is** included, so `Time<Fixed>` exists in a `MinimalPlugins`
+app. `Fixed`, `Virtual`, `Real`, `Time` are all in `bevy_time::prelude`
+(`bevy_time-0.19.1/src/lib.rs:38`).
+
+## Driving deterministic time in a headless test
+
+`TimePlugin`'s `time_system` runs in `First` on **every** `app.update()` call
+and unconditionally resyncs `Time<Virtual>` (and the generic `Time`) from
+`Time<Real>`'s delta:
+
+```rust
+// bevy_time-0.19.1/src/virt.rs:280 (update_virtual_time)
+let raw_delta = real.delta();
+virt.advance_with_raw_delta(raw_delta);   // overwrites virt.delta from real's delta
+*current = virt.as_generic();             // then overwrites the generic Time resource
+```
+
+So calling `Time::<Virtual>::advance_by(..)` directly, then `app.update()`,
+does **not** work — whatever was set is discarded before `Update` runs, because
+`advance_with_raw_delta` *sets* `delta` from `Time<Real>` rather than adding to
+it. Concretely, this made `integrate_positions` see `delta_secs() == 0.0` every
+time in an early version of `src/boid.rs`'s tests
+(`integration_moves_a_boid_along_its_velocity` failed with `x = 0`).
+
+`bevy_time`'s own test suite
+(`fixed_main_schedule_should_run_with_time_plugin_enabled`,
+`bevy_time-0.19.1/src/lib.rs:248`) shows the two sanctioned mechanisms: insert
+a `TimeUpdateStrategy` resource, which `time_system` reads to build
+`Time<Real>`'s delta instead of the wall clock (`bevy_time-0.19.1/src/lib.rs:107-182`):
+
+- **`TimeUpdateStrategy::ManualDuration(duration)`** — every `app.update()`
+  advances `Time<Real>` by exactly `duration`, clamped by
+  `Time::<Virtual>::DEFAULT_MAX_DELTA` (250ms — see the signature table above).
+  Fine for assertions that only check "moved at all" / "stayed in bounds"; not
+  for asserting an exact distance travelled unless `duration <= 250ms`.
+- **`TimeUpdateStrategy::FixedTimesteps(factor)`** — `time_system` calls
+  `real_time.update_with_duration(fixed_time.timestep() * factor)`, so with
+  `factor = 1` every `app.update()` advances by exactly one fixed timestep and
+  the `FixedUpdate` schedule runs exactly once per call, with no clamping
+  concern (one timestep, e.g. 16.67ms at 60Hz, is far under 250ms). This is
+  what `tests/simulation.rs` uses.
+
+**Both strategies share a first-frame gotcha.** `Time::<Real>::update_with_instant`
+returns without advancing on the very first call on any `Time<Real>` (there is
+no previous instant to diff against — it only records a baseline,
+`bevy_time-0.19.1/src/real.rs:99`), and both `ManualDuration` and
+`FixedTimesteps` route through it. So the **first** `app.update()` after
+inserting either strategy always reports `delta == 0`; the configured
+advancement only takes effect from the second `app.update()` onward. In this
+project that first zero-delta frame is free: `headless()`
+(`tests/simulation.rs`) already needs one `app.update()` to run `Startup`
+(spawning the boids) before anything can be queried, so that same call absorbs
+the zero-delta frame and every subsequent `tick()` call drives exactly one
+fixed tick, with no separate warm-up logic needed.
+
+Corrected pattern used throughout this project's tests:
+
+```rust
+app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(0.5)));
+app.update(); // warm-up: establishes Time<Real>'s baseline instant, delta == 0
+app.update(); // delta now reflects the configured duration (clamped to 250ms max)
+```
+
+## `#[expect(dead_code)]` breaks when a function's liveness differs between `cfg(test)` and not
+
+`#[expect(lint, ...)]`'s contract requires the lint to actually fire in
+*every* compilation of the item; `cargo test`/`cargo clippy --tests` compiles
+the crate a second time with `--cfg test` on. A `pub(crate) fn plugin` that is
+genuinely unused outside tests (fine with a bare `#[expect(dead_code, ...)]`)
+becomes a problem the moment that module's *own* tests call it directly:
+`unfulfilled_lint_expectations` fires (warn-by-default), which `-D warnings`
+promotes to a hard error.
+
+```
+warning: this lint expectation is unfulfilled
+   --> src/flocking.rs:251:10
+    |
+251 | #[expect(dead_code, reason = "wired into SimulationPlugin in Task 9")]
+    |          ^^^^^^^^^^
+    = note: `#[warn(unfulfilled_lint_expectations)]` on by default
+```
+
+Fix: gate the expectation to the build where the function is actually dead —
+`flocking::plugin`'s own tests call it, `boid::plugin`'s and `render::plugin`'s
+do not, so only the former needed this form:
+
+```rust
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into SimulationPlugin in Task 9")
+)]
+pub(crate) fn plugin(app: &mut App) {
+```
+
+Worth checking on any `pub(crate) fn plugin` (or similar) whose own tests call
+it directly, rather than reaching for the bare `#[expect]` by default. (Once
+`SimulationPlugin` genuinely wired every module's `plugin` fn together, all of
+these attributes were removed entirely — see `src/lib.rs`.)
+
+## `getrandom` cannot be kept out of a Bevy dependency graph
 
 Verified with `cargo tree -i`:
 
@@ -116,41 +253,27 @@ Verified with `cargo tree -i`:
 
 So "no getrandom" is not an achievable goal for a Bevy app, and a future
 `wasm32-unknown-unknown` build will need
-`RUSTFLAGS=--cfg getrandom_backend="wasm_js"` regardless of what the app does.
+`RUSTFLAGS=--cfg getrandom_backend="wasm_js"` regardless of what the app itself
+does.
 
-What *is* controllable is not adding another one. `rand 0.10.2` with
+What *is* controllable is not adding another `rand_core`. `rand 0.10.2` with
 `default-features = false, features = ["std"]` depends on `rand_core 0.10.1`
 alone, and `rand_chacha 0.10.0` depends on `ppv-lite86` + the same
 `rand_core 0.10.1`. Pairing `rand` and `rand_chacha` at matching majors is what
-guarantees a single `rand_core`.
+guarantees a single `rand_core` (verified for this project via
+`cargo tree -p rand@0.10 --depth 1 -e normal`).
 
-### Cargo: a `[target.*]` linker table in `Cargo.toml` is silently ignored
+## `rand` 0.10's `random_range` needs `RngExt` in scope, not `Rng`
 
-It only takes effect in `.cargo/config.toml`. The sibling project
-`~/src/bevy/bouncing-balls-bevy` has one in its `Cargo.toml` and has therefore
-never actually been using mold, with no warning of any kind.
-
----
-
-## Discovered during implementation
-
-<!-- Implementers: append below. Include the compiler error verbatim where relevant. -->
-
-### Task 2 (`src/spatial.rs`): `rand` 0.10's `random_range` needs `RngExt` in scope, not just `Rng`
-
-The task-2 brief's test module imported `use rand::{Rng, SeedableRng};` and called
-`rng.random_range(...)`. That does not compile: in `rand` 0.10.2,
 `rand::Rng` is a re-export of `rand_core::Rng` (`$R/rand-0.10.2/src/lib.rs:59`),
 which only has `next_u32`/`next_u64`/`fill_bytes`
 (`$R/rand_core-0.10.1/src/lib.rs:49`). `random_range` lives on a *different*
 trait, `RngExt` (`$R/rand-0.10.2/src/rng.rs:56` — `pub trait RngExt: Rng`,
-blanket-implemented for every `Rng` at line 321), and its own doc comment says
-plainly: "This trait must usually be brought into scope via `use rand::RngExt;`
-or `use rand::prelude::*;`". Correction applied: `use rand::{RngExt, SeedableRng};`
-(dropping the now-unused `Rng` import, which would otherwise trip
-`unused_imports` under `-D warnings`).
+blanket-implemented for every `Rng` at line 321), whose own doc comment says:
+"This trait must usually be brought into scope via `use rand::RngExt;` or
+`use rand::prelude::*;`".
 
-Verbatim compiler error reproduced with the brief's original import:
+Verbatim compiler error with `use rand::{Rng, SeedableRng};`:
 
 ```
 error[E0599]: no method named `random_range` found for struct `ChaCha8Rng` in the current scope
@@ -166,22 +289,18 @@ help: trait `RngExt` which provides `random_range` is implemented but not in sco
     |
 ```
 
-Verified against `Cargo.lock`: this project pins `rand 0.10.2` / `rand_core
-0.10.1` / `rand_chacha 0.10.0`, matching the registry copies cited above.
+Fix: `use rand::{RngExt, SeedableRng};`. Verified against `Cargo.lock`: this
+project pins `rand 0.10.2` / `rand_core 0.10.1` / `rand_chacha 0.10.0`,
+matching the registry copies cited above. Hit twice independently
+(`src/spatial.rs`, then `src/boid.rs`), both times against test code that
+predated the fix.
 
-### Task 5 (`src/boid.rs`): `SimConfig` must derive `Resource`, or every `Res<SimConfig>` system fails to compile
+## `#[derive(Resource)]` cannot be skipped even for a "plain data, no Bevy" struct
 
-Task 1's brief (and `src/config.rs` as committed) gives `SimConfig` only
-`#[derive(Clone, Debug, PartialEq)]`. But `spawn_boids` (Task 5) takes
-`config: Res<SimConfig>`, and the task-5 brief's own test helper does
-`.insert_resource(config)` on a bare `SimConfig`. Grepping ahead, this is not
-a one-off: task-6, task-7, task-8 and task-9's briefs all also take
-`config: Res<SimConfig>` / `config: SimConfig` with no wrapper type anywhere —
-so the whole plan assumes `SimConfig: Resource`, and Task 1 simply omitted the
-derive.
-
-Verbatim compiler errors seen building `src/boid.rs` against `src/config.rs`
-as committed:
+`SimConfig` (`src/config.rs`) is documented as platform-independent plain
+data, but the moment any system takes `Res<SimConfig>` (every steering,
+spawning, and rendering system in this crate does), the struct must derive
+`Resource`. Missing it fails at the call site, not the definition:
 
 ```
 error[E0277]: `SimConfig` is not a `Resource`
@@ -191,220 +310,25 @@ error[E0277]: `SimConfig` is not a `Resource`
     |             ^^^^^^^^^^^^^^ invalid `Resource`
     |
     = note: consider annotating `SimConfig` with `#[derive(Resource)]`
-
-error[E0609]: no field `boids` on type `bevy::bevy_ecs::change_detection::Res<'_, SimConfig>`
-  --> src/boid.rs:78:24
 ```
 
-Fix applied (in `src/config.rs`, not `src/boid.rs`, since the type lives
-there): added `use bevy::ecs::resource::Resource;` and put `Resource` first in
-`SimConfig`'s derive list. This does not compromise config.rs's "no Bevy
-systems, no platform specifics" design goal — deriving a marker trait adds no
-systems and does not change how the struct is constructed on any platform, it
-only makes the existing struct usable as `Res<SimConfig>`.
+Deriving `Resource` alone adds no systems and does not change construction on
+any platform — it does not compromise a "no Bevy systems, no platform
+specifics" design goal for a config struct, it only makes the struct usable as
+`Res<T>`.
 
-Also confirmed by reading `bevy_ecs_macros-0.19.1/src/resource.rs`:
-`#[derive(Resource)]` expands to a full `Component` impl (`Resource: Component`
-per `bevy_ecs-0.19.1/src/resource.rs:87`) *plus* the `Resource` marker impl —
-so hand-writing `impl Resource for SimConfig {}` to avoid touching `config.rs`
-is not a viable shortcut; the derive macro is doing real work
-(`derive_component.impl_component`), not just satisfying a marker trait.
+## Cargo: a `[target.*]` linker table in `Cargo.toml` is silently ignored
 
-### Task 5 (`src/boid.rs`): `Time::<Virtual>::advance_by` is silently overwritten by `TimePlugin`'s `time_system` on the very next `app.update()`
+It only takes effect in `.cargo/config.toml`. The sibling project
+`~/src/bevy/bouncing-balls-bevy` has one in its `Cargo.toml` and has therefore
+never actually been using mold, with no warning of any kind. This project's
+`.cargo/config.toml` places the linker table correctly.
 
-The task-5 brief's integration tests call
-`app.world_mut().resource_mut::<Time<Virtual>>().advance_by(Duration::from_secs_f32(0.5))`
-then `app.update()`, expecting `integrate_positions`'s `Res<Time>` to see that
-delta. It does exist (`bevy_time-0.19.1/src/time.rs:223`), but this does not
-work: `TimePlugin` (part of `MinimalPlugins`) registers `time_system` in
-`First`, which runs before `Update` on *every* `app.update()` call and
-unconditionally does:
+## `WindowResolution` has no `From<(f32, f32)>`
 
-```rust
-// bevy_time-0.19.1/src/virt.rs:280
-pub fn update_virtual_time(current: &mut Time, virt: &mut Time<Virtual>, real: &Time<Real>) {
-    let raw_delta = real.delta();
-    virt.advance_with_raw_delta(raw_delta);   // overwrites virt.delta from real's delta
-    *current = virt.as_generic();             // then overwrites the generic Time resource
-}
-```
-
-`advance_with_raw_delta` sets `delta` (not additive) from `Time<Real>`'s
-wall-clock delta, so whatever was set on `Time<Virtual>` immediately before
-`app.update()` is gone before `Update` (and `integrate_positions`) ever runs.
-Concretely, in a headless test this made `integrate_positions` see
-`delta_secs() == 0.0` every time, so
-`integration_moves_a_boid_along_its_velocity` failed with `x = 0`.
-
-Verified fix: `bevy_time`'s own test suite
-(`fixed_main_schedule_should_run_with_time_plugin_enabled`,
-`bevy_time-0.19.1/src/lib.rs:246`) drives deterministic time by inserting
-`TimeUpdateStrategy::ManualDuration(duration)` as a resource and just calling
-`app.update()` — that resource is what `time_system` reads to build
-`Time<Real>`'s delta, instead of the wall clock. Two further gotchas verified
-against `bevy_time-0.19.1/src/real.rs:88-109`:
-
-- `Time::<Real>::update_with_instant` returns *without* advancing on the very
-  first call ever (there is no previous instant to diff against — it only
-  records a baseline). So the **first** `app.update()` after inserting
-  `TimeUpdateStrategy::ManualDuration` always reports `delta == 0`; the
-  configured duration only takes effect from the second `app.update()`
-  onward. Bevy's own test above accounts for this explicitly ("Frame 0:
-  Fixed update should not have run yet").
-- `Time::<Virtual>::DEFAULT_MAX_DELTA` is 250ms
-  (`bevy_time-0.19.1/src/virt.rs:79`), so a `ManualDuration` larger than that
-  (our tests use 0.5s/1.0s) is silently clamped to 250ms by
-  `advance_with_raw_delta`. Harmless for assertions that only check "moved at
-  all" / "stayed in bounds", but worth knowing before asserting an exact
-  distance travelled in a test.
-
-Corrected pattern used in `src/boid.rs`'s tests:
-
-```rust
-app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(0.5)));
-app.update(); // warm-up: establishes Time<Real>'s baseline instant, delta == 0
-app.update(); // delta now reflects the configured duration (clamped to 250ms max)
-```
-
-### Task 6 (`src/flocking.rs`): a bare `#[expect(dead_code)]` on `plugin` fails under `-D warnings` because the function is dead in one compilation and live in another
-
-`boid::plugin` (Task 5) is never called by anything, including its own
-module's tests, so a single `#[expect(dead_code, reason = "...")]` is
-fulfilled in every compilation and stays quiet. `flocking::plugin` looked like
-the same situation — nothing outside tests calls it until `SimulationPlugin`
-(Task 9) exists — so the same attribute was tried first. It is not the same
-situation: this module's *own* tests call `crate::flocking::plugin(&mut app)`
-directly (per the task-6 brief's `sim_app` helper), and `cargo test`/`cargo
-clippy --tests` compiles the whole file a second time with `--cfg test`.
-
-- Plain `#[expect(dead_code, ...)]`, checked with `cargo clippy --all-targets
-  --all-features -- -D warnings`:
-  - the **lib** target (no `cfg(test)`, `plugin` genuinely unused) — clean,
-    the expectation is fulfilled.
-  - the **tests** target (`cfg(test)` on, `plugin` called by `sim_app`) —
-    ```
-    warning: this lint expectation is unfulfilled
-       --> src/flocking.rs:251:10
-        |
-    251 | #[expect(dead_code, reason = "wired into SimulationPlugin in Task 9")]
-        |          ^^^^^^^^^
-        = note: `#[warn(unfulfilled_lint_expectations)]` on by default
-    ```
-    which `-D warnings` promotes to a hard error, failing the exact command
-    the brief's own "lint and commit" step runs.
-
-`#[expect]`'s contract only works when an item's liveness is the same in
-every compilation of it; `#[cfg(test)]`-callable code is precisely the case
-where that assumption breaks. Two fixes were considered: a bare
-`#[allow(dead_code)]` (works everywhere, but never tells you when Task 9's
-wiring makes it obsolete), or gating the expectation to the build where the
-function is actually dead:
-
-```rust
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into SimulationPlugin in Task 9")
-)]
-pub(crate) fn plugin(app: &mut App) {
-```
-
-Verified clean on both targets with this form:
-`cargo clippy --all-targets --all-features -- -D warnings` → `Finished` with
-no warnings, and `cargo test` still runs `sim_app`'s call to `plugin` in the
-`cfg(test)` build. Worth checking on any future `pub(crate) fn plugin` (or
-similar) that a task's own tests call directly, rather than reaching for the
-Task 5 pattern by default.
-
-### Task 8 (`src/input.rs`): `ButtonInput::press` is a no-op for `just_pressed` when the key is already in `pressed`, and `clear` does not remove it from `pressed`
-
-The task-8 brief's test helper simulates a discrete keypress as:
-
-```rust
-fn press(app: &mut App, key: KeyCode) {
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
-    app.update();
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
-}
-```
-
-Two of the brief's own tests (`space_toggles_pause`, `g_toggles_the_debug_overlay`)
-call `press(&mut app, SAME_KEY)` twice in a row, expecting each call to
-register as a fresh `just_pressed` event. It does not — the *first* assertion
-after the second press fails. This is not a compile error, it's a logic bug in
-the test as given. Verified against
-`$R/bevy_input-0.19.1/src/button_input.rs:149`:
-
-```rust
-pub fn press(&mut self, input: T) {
-    // Returns `true` if the `input` wasn't pressed.
-    if self.pressed.insert(input.clone()) {
-        self.just_pressed.insert(input);
-    }
-}
-```
-
-`just_pressed` is only set when `pressed.insert` reports the key was *not*
-already present. `clear` (`button_input.rs:252`) only empties `just_pressed`
-and `just_released` — it never touches `pressed`:
-
-```rust
-pub fn clear(&mut self) {
-    self.just_pressed.clear();
-    self.just_released.clear();
-}
-```
-
-So after the first `press(app, KeyCode::Space)` + `clear()`, `Space` is still
-in the `pressed` set. The second `press(app, KeyCode::Space)` call's
-`pressed.insert(Space)` returns `false` (already present), so `just_pressed`
-is never populated the second time, and `handle_keyboard`'s
-`keys.just_pressed(KeyCode::Space)` sees nothing to toggle on.
-
-Verbatim failure with the brief's original helper:
-
-```
-thread 'input::tests::space_toggles_pause' panicked at src/input.rs:121:9:
-assertion failed: !app.world().resource::<SimPaused>().0
-```
-
-(the failing assertion is the *third* one — after the second press, the
-resource is still `true` from the first toggle, because the second press
-never registered.)
-
-Fix applied: swap the trailing `clear()` for `reset(key)`
-(`button_input.rs`, clears `pressed` + `just_pressed` + `just_released` for
-one input), so each `press()` call fully simulates an independent tap:
-
-```rust
-fn press(app: &mut App, key: KeyCode) {
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
-    app.update();
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(key);
-}
-```
-
-All four of the brief's tests pass unchanged otherwise. Worth checking on any
-future headless keyboard/mouse test that presses the *same* input more than
-once without an intervening `release`/`reset`: `clear()` alone is not enough.
-
-### Task 9 (`src/lib.rs`): `WindowResolution` has no `From<(f32, f32)>`; the brief's `resolution: resolution.into()` does not compile
-
-The task-9 brief's `run()` builds the window resolution as:
-
-```rust
-let resolution = (config.width, config.height); // (f32, f32)
-// ...
-Window {
-    resolution: resolution.into(),
-    // ...
-}
-```
-
-`SimConfig::width`/`height` are `f32` (logical pixels), so this needs
-`From<(f32, f32)> for WindowResolution`. It does not exist. Verified against
-`bevy_window-0.19.1/src/window.rs:1044-1062`: the only tuple/array/vector
-`From` impls are `From<(u32, u32)>`, `From<[u32; 2]>` and `From<UVec2>` (all
-physical-pixel, integer). Verbatim error:
+`SimConfig::width`/`height` are `f32` (logical pixels); building a `Window`'s
+`resolution` field via `(config.width, config.height).into()` does not
+compile:
 
 ```
 error[E0277]: the trait bound `WindowResolution: From<(f32, f32)>` is not satisfied
@@ -414,111 +338,96 @@ error[E0277]: the trait bound `WindowResolution: From<(f32, f32)>` is not satisf
    |                                        ^^^^ the trait `From<(f32, f32)>` is not implemented for `WindowResolution`
 ```
 
-Fix: build the `WindowResolution` directly with its `(u32, u32)`-physical-pixel
-constructor instead of relying on a tuple conversion:
-
-```rust
-let resolution = bevy::window::WindowResolution::new(config.width as u32, config.height as u32);
-```
-
+Only integer/physical-pixel `From` impls exist (see the signature table).
+Fix: build it directly with the `(u32, u32)` constructor —
+`WindowResolution::new(config.width as u32, config.height as u32)` — and note
 `WindowResolution` is not re-exported through `bevy::prelude`; it must be
-named via `bevy::window::WindowResolution` (`bevy_window` is re-exported at
-crate root as `bevy::window`, confirmed against the same file).
+named via `bevy::window::WindowResolution`.
 
-### Task 9 (`tests/simulation.rs`): `TimeUpdateStrategy::FixedTimesteps(1)` behaves exactly as documented, including the same first-frame zero-delta gotcha as `ManualDuration`
+## Steering rules must be commensurate — the project's most expensive bug
 
-The task-9 brief predicted a possible need for a warm-up `app.update()` before
-the first counted `tick()`, by analogy with Task 5's `ManualDuration` finding.
-Verified against `bevy_time-0.19.1/src/lib.rs:120-122` (doc comment) and
-`real.rs:96-104` (implementation):
+**Symptom:** boids visibly overlapped/clumped at steady state no matter how
+`separation_weight` was tuned.
 
-- `time_system`'s `FixedTimesteps(factor)` arm calls
-  `real_time.update_with_duration(fixed_time.timestep() * factor)`, i.e. with
-  `factor = 1` it advances `Time<Real>` by exactly one fixed timestep every
-  frame — matching the doc comment ("a call to `App::update` will always run
-  the fixed loop exactly n times") — no clamping surprises like
-  `ManualDuration`'s 250ms `Time<Virtual>::DEFAULT_MAX_DELTA` cap, since one
-  fixed timestep (e.g. 16.67ms at 60Hz) is far under that ceiling.
-- `update_with_duration` still routes through `update_with_instant`
-  (`real.rs:88-95`), whose very first call on any `Time<Real>` only records a
-  baseline `last_update`/`first_update` instant and returns without calling
-  `advance_by` — so the first `app.update()` after inserting
-  `TimeUpdateStrategy::FixedTimesteps(1)` reports a zero delta regardless of
-  the strategy, exactly like `ManualDuration`.
+**First (wrong) diagnosis, Task 9:** a headless integration test
+(`headings_converge_over_time`, 400 boids in a 600×600 box) failed to show
+enough heading convergence at `perception_radius: 45.0`. Sweeping
+`perception_radius` alone (400 boids/600×600/seed 19: 45→ratio 0.917 fail,
+70→0.66, 90→0.64) made the test pass, so the default was raised to `70.0`.
 
-In this codebase that first zero-delta frame is free: `headless()` already
-needs one `app.update()` to run `Startup` (spawning the boids) before any
-test can query them, so that same call absorbs the zero-delta frame and
-`tick()` (which just calls `app.update()` in a loop) drives exactly one fixed
-tick plus one `Update` per call from then on, with no separate warm-up logic
-needed inside `tick()` itself.
+**What was actually wrong, found in Task 13, two independent bugs:**
 
-### Task 9 (`src/config.rs`): `perception_radius: 45.0` was too small for the headless integration tests' reduced-population scenarios to flock reliably
+1. **Test-fixture bug, not a simulation bug.** The failing test's
+   `edge_margin: 120.0` was left unscaled against its shrunk `600x600` box —
+   120/300 = 40% of each half-axis, versus production's `120/1280` = 9.4% — so
+   edge-turn steering, not flocking, dominated the interior on some seeds.
+   Fixing only the margin-to-box ratio made the exact failing seed pass with
+   `perception_radius` untouched.
+2. **The three steering rules returned incommensurate units.** Pre-Task-13
+   (commit `8bd7390`, `src/flocking.rs`):
+   ```rust
+   pub fn separation(pos: Vec2, neighbours: &[Agent], radius: f32) -> Vec2 {
+       // force += offset / (distance * distance)  -- dimensionally 1/length
+   }
+   pub fn alignment(vel: Vec2, neighbours: &[Agent]) -> Vec2 {
+       // average - vel  -- length/time (velocity)
+   }
+   pub fn cohesion(pos: Vec2, neighbours: &[Agent]) -> Vec2 {
+       // centroid - pos  -- length (position)
+   }
+   ```
+   `separation` was dimensionally `1/length` while `alignment`/`cohesion` were
+   `length/time` and `length`. Weighting three values in different units
+   together (`separation * w1 + alignment * w2 + cohesion * w3`) makes the
+   weights meaningless regardless of their numbers: with this project's old
+   defaults (`separation_radius: 20.0`, `perception_radius: 45.0`,
+   `min_speed`/`max_speed`: 80.0/220.0), a near-contact separation term is
+   `~1/7 ≈ 0.14` in magnitude, a typical cohesion pull averages roughly a third
+   of `perception_radius` (`~15-25`), and alignment between two
+   oppositely-headed neighbours can reach `2 * max_speed` (`~440`) — separation
+   was losing to the other two rules by roughly two orders of magnitude
+   (`docs/bevy-learnings.md`'s own Task 13 note put it at "roughly 170:1")
+   *regardless of `separation_weight`*, so no amount of retuning that one knob
+   could have fixed the overlap.
 
-`tests/simulation.rs`'s `headings_converge_over_time` (400 boids, a
-600x600 arena, seed 19) failed with the Task-1 default `perception_radius:
-45.0`: `after < before * 0.85` measured `0.848` vs a required `0.786`
-(`before * 0.85`), i.e. only an 8% variance reduction over 600 ticks instead
-of the required 15%.
+   **Fix (commit `50966d8`):** all three rules now compute a desired velocity
+   at `max_speed` and return `desired - vel` (Reynolds form), so every rule's
+   output lives in velocity units, bounded by roughly `2 * max_speed`, making
+   the weights directly comparable ratios. See `src/flocking.rs` for the
+   current form.
 
-This is not a flocking-rule bug — `separation`/`alignment`/`cohesion` are
-each covered by passing pure-function unit tests in `src/flocking.rs`, and
-the full production defaults (1500 boids, 1280x720) already converge well
-(measured ratio ~0.77 at the same tick count). The problem is specific to the
-test's much smaller population: at `perception_radius: 45.0` each boid in a
-400-boid population only has ~2-6 neighbours on average (measured with a
-disposable diagnostic test against `SpatialGrid`/`for_each_candidate`
-directly), too few for the flock to reach a shared heading quickly — a
-classic under-connected-neighbourhood failure mode in Reynolds-style boids,
-not a weight-sign or force-magnitude bug (`max_force` sweeps from 400 up to
-3200 made no measurable difference to convergence speed, ruling out the
-steering-force clamp as the bottleneck).
+**Final, verified-correct defaults** (`src/config.rs`, confirmed by the
+anti-overlap test below): `perception_radius: 45.0` (reverted — raising it had
+only masked the margin bug by giving cohesion more neighbours to pull with, an
+independently wrong direction once separation could compete on equal terms),
+`separation_radius: 35.0`, `separation_weight: 2.2`, `alignment_weight: 1.0`,
+`cohesion_weight: 0.8`.
 
-Fix: raised the default `perception_radius` from `45.0` to `70.0` in
-`SimConfig::default()`. `separation_radius` (20.0) stays well inside it, so
-`SimConfig::validate()`'s `separation_radius <= perception_radius` invariant
-holds. Re-measured with the wider radius: the exact failing test's ratio
-drops to `0.66` (order of magnitude more headroom than the `0.85` bar), and
-the full suite (`cargo test`) passes, including every other test that reads
-`SimConfig::default()` without overriding `perception_radius`. No test in the
-suite asserts the literal value `45.0`.
+**Verification, `tests/simulation.rs::boids_do_not_overlap_at_steady_state`**
+(1500 boids, 1280×720, seed 41, 600 ticks): mean nearest-neighbour distance
+went from `5.48` (below `boid_size` itself) to `17.21`; overlap fraction
+(nearest neighbour closer than `boid_size`) from `77.3%` to `2.7%`. Confirmed
+the test fails against the reverted pre-Task-13 code
+(`mean nearest-neighbour distance 5.4777565 < boid_size 7`), then passes again
+restored — see `task-13-report.md` for the full 15-seed tuning sweep and the
+`local_alignment` metric that replaced the original global-variance
+convergence check (which turned out not to track anything meaningful once
+1500 boids settle into several locally-coherent sub-flocks, correct emergent
+behaviour that a single global heading average cannot summarise).
 
-### Task 13 correction (`src/config.rs`): the Task 9 entry above is wrong -- `perception_radius: 70.0` treated a margin-ratio bug as a neighbour-count bug
+**Lesson:** when a test fails only in a shrunk/rescaled fixture and passes at
+production scale, suspect the fixture's *other* scaled-down parameters (here,
+`edge_margin` not rescaled with the box) before reaching for a production
+default change — and re-measure any such change across multiple seeds, not
+just the one that was failing. Separately: steering/force-combining code that
+sums weighted contributions from different rules needs those contributions in
+the same units before the weights mean anything at all; check this before
+tuning weights, not after.
 
-This is not a Bevy API fact; it corrects a design-decision entry recorded
-above, per this file's own "record the correction" rule.
+## Change-detection discipline
 
-The real defect diagnosed in Task 13: `headings_converge_over_time` used
-`boids: 400` in a `600x600` box with the default `edge_margin: 120.0`. That
-margin band covers 120/300 = 40% of each half-axis, so edge steering (not
-flocking) dominated the interior on some seeds -- an independent reviewer's
-convergence matrix (3 seeds, both `r=45` and `r=70`, both the `600x600` test
-box and production's `1280x720`) confirmed this directly: fixing only the
-margin-to-box ratio (scaling `edge_margin` to production's 120/1280 = 9.4%)
-made the exact failing seed pass at `r=45`, with `perception_radius`
-untouched. Raising `perception_radius` to `70.0` had incidentally masked the
-margin bug (more neighbours partially compensates for a shrunken usable
-interior) rather than fixing it, and using a *different* box/margin
-combination than Task 9's original failing case for the "prod-scale" and
-"r=70" comparison rows meant the entry above never isolated which variable
-actually mattered.
-
-Worse, `perception_radius: 70.0` was independently the wrong direction for a
-second, unrelated reason surfaced in Task 13: the three steering rules had
-incommensurate units (`separation` returned `Σoffset/d²`, dimensionally
-`1/length`, while `alignment`/`cohesion` returned `length` and
-`length/time`), so `separation_weight` could not actually balance against
-the other two -- separation lost by roughly 170:1 regardless of its weight.
-A *wider* `perception_radius` gives every boid more neighbours pulling it
-toward cohesion/alignment, which made the user-visible symptom (boids
-clumping and overlapping) measurably worse, not better. Task 13 fixed the
-units bug (all three rules now return a Reynolds-form desired-velocity-minus-
-current-velocity, bounded by `~2*max_speed`) and reverted `perception_radius`
-to `45.0`; see `task-13-report.md` for the tuned `separation_radius`/weight
-values and the anti-overlap test that pins the fix.
-
-Lesson for next time: when a test fails only in a shrunk/rescaled test
-fixture and passes at production scale, suspect the fixture's *other*
-scaled-down parameters (here, `edge_margin` not being rescaled with the box)
-before reaching for a production-default change -- and re-measure any such
-change across multiple seeds, not the one seed that was failing.
+`recolour_by_speed` (`src/render.rs`) only writes `MeshMaterial2d` when the
+speed bucket actually changes, gated by the `PaletteIndex` component:
+writing it unconditionally every frame would mark every boid's material
+changed every frame and defeat Bevy's change-detection-based render batching
+for the entire flock, silently, with no compiler warning.
