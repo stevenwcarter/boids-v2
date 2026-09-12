@@ -115,8 +115,9 @@ pub fn integrate_positions(
 }
 
 /// Registers this module's startup spawn and the resources the rest of the
-/// simulation reads and writes (`Grid` and `WorldBounds` are seeded by the
-/// caller before this runs, since neither has a meaningful `Default`).
+/// simulation reads and writes. `Grid` and `WorldBounds` are seeded by the
+/// caller before this runs: `Grid` has no meaningful `Default`, while
+/// `WorldBounds` derives one but `Vec2::ZERO` is a useless world extent.
 // Not called yet: `SimulationPlugin` (Task 9) wires every module's `plugin`
 // into the app. `expect` (rather than `allow`) means rustc tells us the day
 // that wiring lands and this attribute becomes unnecessary.
@@ -126,8 +127,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<StepOnce>()
         .init_resource::<DebugOverlay>()
         .init_resource::<Pointer>()
-        .add_systems(Startup, spawn_boids)
-        .add_systems(Update, integrate_positions);
+        .add_systems(Startup, spawn_boids);
 }
 
 #[cfg(test)]
@@ -220,6 +220,34 @@ mod tests {
     }
 
     #[test]
+    fn the_same_seed_spawns_boids_in_the_same_iteration_order() {
+        // Spawn order is deterministic today: the loop draws exactly four
+        // RNG values per boid in a fixed order into a single archetype. This
+        // test pins that stronger, unsorted property (rather than the
+        // sorted-set property above) because Task 9's
+        // `the_same_seed_produces_an_identical_simulation` compares
+        // `query.iter(..)` output unsorted. If a future refactor (batched
+        // spawning, chunking, parallel iteration) ever breaks iteration-order
+        // stability, this test should fail here instead of surfacing as a
+        // confusing flake in Task 9.
+        let config = SimConfig {
+            boids: 50,
+            seed: 99,
+            ..Default::default()
+        };
+        let positions = |app: &mut App| -> Vec<[f32; 2]> {
+            let mut query = app.world_mut().query::<(&Transform, &Boid)>();
+            query
+                .iter(app.world())
+                .map(|(t, _)| [t.translation.x, t.translation.y])
+                .collect()
+        };
+        let mut a = test_app(config.clone());
+        let mut b = test_app(config);
+        assert_eq!(positions(&mut a), positions(&mut b));
+    }
+
+    #[test]
     fn different_seeds_spawn_different_boids() {
         let mut a = test_app(SimConfig {
             boids: 50,
@@ -302,6 +330,9 @@ mod tests {
         app.update();
 
         let x = app.world().get::<Transform>(id).unwrap().translation.x;
-        assert!(x <= 50.0 + 1e-3, "boid escaped the bounds: x = {x}");
+        assert!(
+            (x - 50.0).abs() < 1e-3,
+            "boid not pinned at the clamp boundary: x = {x}"
+        );
     }
 }
