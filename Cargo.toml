@@ -2,5 +2,39 @@
 name = "boid-flocking-v2"
 version = "0.1.0"
 edition = "2024"
+description = "A 2D boids flocking simulation built with Bevy"
+
+[features]
+default = []
+# Opt-in fast inner loop: `cargo run --features dev`.
+# Never enabled for wasm — dynamic linking does not exist there.
+dev = ["bevy/dynamic_linking"]
 
 [dependencies]
+# Only the 2d feature profile. In 0.19 the default is ["2d","3d","ui","audio"];
+# dropping the other three removes bevy_pbr, bevy_ui, bevy_text, the default
+# font and bevy_audio from the build and the eventual wasm bundle.
+bevy = { version = "0.19.1", default-features = false, features = ["2d"] }
+
+# Explicitly seeded RNG only. `thread_rng()` pulls in getrandom, which does not
+# build for wasm32-unknown-unknown without the wasm_js backend.
+# rand_chacha is version-locked with rand, so rand_core cannot diverge.
+rand = { version = "0.10", default-features = false, features = ["std"] }
+rand_chacha = "0.10"
+
+# A browser has no argv, so the CLI layer is native-only.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[profile.dev]
+opt-level = 1
+
+# The whole point: Bevy and every other dependency compile at full
+# optimisation once, so dev-build runtime performance is release-like.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

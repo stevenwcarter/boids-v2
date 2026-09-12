@@ -1,0 +1,70 @@
+# boid-flocking-v2
+
+A 2D boids flocking simulation built with Bevy 0.19.1. It's a library crate
+(`boid_flocking_v2`) plus a thin CLI binary, structured so the simulation
+logic can be tested headlessly and, eventually, compiled to WebAssembly.
+
+## Bevy feature profile — do not widen it casually
+
+```toml
+bevy = { version = "0.19.1", default-features = false, features = ["2d"] }
+```
+
+Do not add `ui`, `3d` or `audio`. In Bevy 0.19, `ui` is no longer implied by
+`2d` (that changed from 0.18) — so adding a HUD or an FPS counter means
+deliberately opting `bevy_ui` + `bevy_text` + the default font back into the
+build and the eventual wasm bundle, not a free addition. If a feature seems to
+need one of these, that's a design conversation, not a one-line change.
+
+## Invariants this design depends on
+
+Full detail and rationale:
+[`docs/superpowers/specs/2026-09-12-boids-flocking-design.md`](docs/superpowers/specs/2026-09-12-boids-flocking-design.md#invariants-this-design-depends-on).
+Condensed, including two discovered after the spec was written:
+
+1. `SpatialGrid` cell size ≥ perception radius (enforced by construction, pinned by a grid-vs-naive property test).
+2. The steering pass reads only `SpatialGrid`, never other entities' components — that's what permits `par_iter_mut`.
+3. This crate's own randomness adds no `getrandom` edge and exactly one `rand_core` (`cargo tree -p rand@0.10 --depth 1 -e normal`).
+4. No dependency requires an asset file at runtime — the wasm bundle stays code-only.
+5. `clap` and `bevy/dynamic_linking` are gated off wasm; neither builds for `wasm32-unknown-unknown`.
+6. Palette material assignment is change-detection-gated via `PaletteIndex`; an unconditional `MeshMaterial2d` write marks every boid changed every frame.
+7. The triangle mesh points along `+Y`; the heading rotation subtracts `FRAC_PI_2` to compensate.
+8. **The three steering rules must stay in commensurate (velocity) units.** `separation`, `alignment` and `cohesion` all return a Reynolds-form desired-velocity-minus-current-velocity, bounded by roughly `2 * max_speed`. An earlier version returned `separation` in `1/length` units, which made its weight incomparable to the other two and let boids overlap regardless of `separation_weight` — see the Task 13 entry in `docs/bevy-learnings.md`.
+9. **`integrate_positions` must be registered exactly once** against the production `App` (currently in `SimulationPlugin::build`, in `FrameSet::Integrate`). A duplicate registration double-integrates every boid's position per frame.
+10. **`SimulationPlugin` must stay free of anything needing `AssetPlugin` or `InputPlugin`** (i.e. no `render`/`input`/`debug` systems). That's what lets `tests/simulation.rs` pair it with bare `MinimalPlugins` and run headlessly; `run()` layers rendering, input and the debug overlay on top for the windowed app.
+11. **Pause is enforced through `Time<Virtual>`, not a `run_if` on `integrate_positions`.** `boid::sync_pause_state` mirrors `SimPaused` onto `Time<Virtual>` in `First` (before `TimeSystems`); `boid::apply_step_request` forces one fixed timestep of `Time<Virtual>` delta in `RunFixedMainLoopSystems::BeforeFixedMainLoop` for a single step. Do **not** "simplify" this to `.run_if(simulation_should_run)` directly on `integrate_positions` — `RunFixedMainLoop` (and `StepOnce`'s consumption inside it) always runs before `Update` in the same frame, so by the time such a condition was evaluated, a single-step request would already be cleared and nothing would move. See `docs/bevy-learnings.md`'s "`run_if` on a system in `Update` cannot gate pause consistently with a `FixedUpdate` step request" entry for the full diagnosis.
+
+## Randomness
+
+Never use `thread_rng()`. All randomness goes through the `SimRng` resource
+(a `ChaCha8Rng` seeded from `--seed` or, natively, the wall clock). This is
+what keeps `--seed` reproducible and keeps the dependency graph wasm-safe.
+
+## Pure modules stay pure
+
+`spatial.rs`, `config.rs`, and the rule half of `flocking.rs` (`separation`,
+`alignment`, `cohesion`, `edge_steer`, `pointer_force`, `clamp_speed`) take no
+ECS system types — no `Query`, `Res`, `Commands`, etc. That's what lets them
+be unit-tested as plain functions over plain data. New logic belongs in a
+pure function first; wire it into a Bevy system only at the call site.
+
+## Commands
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all --check
+cargo run --features dev
+```
+
+**Run `cargo fmt --all` before committing.** There is no pre-commit hook in
+this repo — hand-formatting has already caused one commit to fail the fmt
+gate. Don't assume a hook will catch it.
+
+## Bevy learnings
+
+[`docs/bevy-learnings.md`](docs/bevy-learnings.md) is a running log of
+verified Bevy 0.19 API facts and gotchas discovered while building this
+project (cite a registry source or a compiler error you actually saw — no
+recollections). **Append to it** whenever you hit a non-obvious API behavior,
+rather than letting the finding live only in a commit message.

@@ -1,0 +1,6 @@
+# mold is dramatically faster than the default linker for Bevy's large
+# dependency graph. NOTE: this table only takes effect in .cargo/config.toml —
+# Cargo silently ignores a [target.*] linker table placed in Cargo.toml.
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=/usr/bin/mold"]
