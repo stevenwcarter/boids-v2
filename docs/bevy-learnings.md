@@ -265,3 +265,52 @@ app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(0
 app.update(); // warm-up: establishes Time<Real>'s baseline instant, delta == 0
 app.update(); // delta now reflects the configured duration (clamped to 250ms max)
 ```
+
+### Task 6 (`src/flocking.rs`): a bare `#[expect(dead_code)]` on `plugin` fails under `-D warnings` because the function is dead in one compilation and live in another
+
+`boid::plugin` (Task 5) is never called by anything, including its own
+module's tests, so a single `#[expect(dead_code, reason = "...")]` is
+fulfilled in every compilation and stays quiet. `flocking::plugin` looked like
+the same situation — nothing outside tests calls it until `SimulationPlugin`
+(Task 9) exists — so the same attribute was tried first. It is not the same
+situation: this module's *own* tests call `crate::flocking::plugin(&mut app)`
+directly (per the task-6 brief's `sim_app` helper), and `cargo test`/`cargo
+clippy --tests` compiles the whole file a second time with `--cfg test`.
+
+- Plain `#[expect(dead_code, ...)]`, checked with `cargo clippy --all-targets
+  --all-features -- -D warnings`:
+  - the **lib** target (no `cfg(test)`, `plugin` genuinely unused) — clean,
+    the expectation is fulfilled.
+  - the **tests** target (`cfg(test)` on, `plugin` called by `sim_app`) —
+    ```
+    warning: this lint expectation is unfulfilled
+       --> src/flocking.rs:251:10
+        |
+    251 | #[expect(dead_code, reason = "wired into SimulationPlugin in Task 9")]
+        |          ^^^^^^^^^
+        = note: `#[warn(unfulfilled_lint_expectations)]` on by default
+    ```
+    which `-D warnings` promotes to a hard error, failing the exact command
+    the brief's own "lint and commit" step runs.
+
+`#[expect]`'s contract only works when an item's liveness is the same in
+every compilation of it; `#[cfg(test)]`-callable code is precisely the case
+where that assumption breaks. Two fixes were considered: a bare
+`#[allow(dead_code)]` (works everywhere, but never tells you when Task 9's
+wiring makes it obsolete), or gating the expectation to the build where the
+function is actually dead:
+
+```rust
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into SimulationPlugin in Task 9")
+)]
+pub(crate) fn plugin(app: &mut App) {
+```
+
+Verified clean on both targets with this form:
+`cargo clippy --all-targets --all-features -- -D warnings` → `Finished` with
+no warnings, and `cargo test` still runs `sim_app`'s call to `plugin` in the
+`cfg(test)` build. Worth checking on any future `pub(crate) fn plugin` (or
+similar) that a task's own tests call directly, rather than reaching for the
+Task 5 pattern by default.

@@ -5,7 +5,7 @@
 
 use bevy::math::Vec2;
 
-use crate::spatial::Agent;
+use crate::spatial::{Agent, SpatialGrid};
 
 /// Which way the mouse pointer pushes boids.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +126,151 @@ pub fn clamp_speed(vel: Vec2, min: f32, max: f32) -> Vec2 {
         return vel / speed * max;
     }
     vel
+}
+
+use bevy::prelude::*;
+
+use crate::boid::{Boid, Grid, Pointer, SimPaused, StepOnce, Velocity, WorldBounds};
+use crate::config::SimConfig;
+
+/// Ordering for the fixed-rate simulation stages.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SimSet {
+    BuildGrid,
+    Steer,
+    EndTick,
+}
+
+/// True when the simulation should advance this tick: running freely, or
+/// single-stepping a paused simulation.
+///
+/// Deliberately read-only. Bevy evaluates a run condition attached to a tuple
+/// of chained sets once per set, not once per tick, so a condition that
+/// *consumed* `StepOnce` here would clear the flag while gating `BuildGrid`
+/// and then see it already gone when gating `Steer` -- the grid would rebuild
+/// but nothing would steer. Because nothing mutates `StepOnce` until
+/// [`clear_step_request`] runs in [`SimSet::EndTick`], evaluating this
+/// condition more than once in a tick is harmless: every evaluation sees the
+/// same inputs and returns the same answer.
+pub fn simulation_should_run(paused: Res<SimPaused>, step: Res<StepOnce>) -> bool {
+    !paused.0 || step.0
+}
+
+/// Consume the single-step request at the end of a tick that used it.
+///
+/// Runs last, in [`SimSet::EndTick`], so it can never affect whether
+/// `BuildGrid` or `Steer` ran this tick -- it only clears the flag before
+/// [`simulation_should_run`] is asked again on the next tick.
+pub fn clear_step_request(mut step: ResMut<StepOnce>) {
+    step.0 = false;
+}
+
+/// Refill the spatial grid from the current boid transforms and velocities.
+pub fn build_grid(
+    mut grid: ResMut<Grid>,
+    bounds: Res<WorldBounds>,
+    config: Res<SimConfig>,
+    boids: Query<(Entity, &Transform, &Velocity), With<Boid>>,
+) {
+    // Rebuild from scratch if the window changed size, otherwise just clear.
+    if grid.0.bounds() != bounds.0 || grid.0.cell_size() != config.perception_radius.max(1.0) {
+        grid.0 = SpatialGrid::new(bounds.0, config.perception_radius);
+    } else {
+        grid.0.clear();
+    }
+
+    for (entity, transform, velocity) in &boids {
+        grid.0.insert(Agent {
+            entity,
+            pos: transform.translation.truncate(),
+            vel: velocity.0,
+        });
+    }
+}
+
+/// Apply the flocking rules and update every boid's velocity.
+///
+/// Reads neighbour state exclusively from the immutable [`Grid`] rather than
+/// from the query, which is what makes `par_iter_mut` sound here: each task
+/// mutates only its own `Velocity`.
+pub fn steer_boids(
+    time: Res<Time<Fixed>>,
+    grid: Res<Grid>,
+    bounds: Res<WorldBounds>,
+    config: Res<SimConfig>,
+    pointer: Res<Pointer>,
+    mut boids: Query<(Entity, &Transform, &mut Velocity), With<Boid>>,
+) {
+    let dt = time.timestep().as_secs_f32();
+    let grid = &grid.0;
+    let config = &*config;
+    let bounds = bounds.0;
+    let pointer_state = (pointer.world_pos, pointer.mode);
+    let perception_sq = config.perception_radius * config.perception_radius;
+
+    boids
+        .par_iter_mut()
+        .for_each(|(entity, transform, mut velocity)| {
+            let pos = transform.translation.truncate();
+
+            let mut neighbours: Vec<Agent> = Vec::new();
+            grid.for_each_candidate(pos, |candidate| {
+                if candidate.entity != entity
+                    && pos.distance_squared(candidate.pos) <= perception_sq
+                {
+                    neighbours.push(*candidate);
+                }
+            });
+
+            let mut acceleration = separation(pos, &neighbours, config.separation_radius)
+                * config.separation_weight
+                + alignment(velocity.0, &neighbours) * config.alignment_weight
+                + cohesion(pos, &neighbours) * config.cohesion_weight
+                + edge_steer(pos, bounds, config.edge_margin, config.edge_turn_strength);
+
+            if let (Some(cursor), Some(mode)) = pointer_state {
+                acceleration += pointer_force(
+                    pos,
+                    cursor,
+                    config.pointer_radius,
+                    config.pointer_strength,
+                    mode,
+                );
+            }
+
+            let acceleration = acceleration.clamp_length_max(config.max_force);
+            let updated = velocity.0 + acceleration * dt;
+            velocity.0 = clamp_speed(updated, config.min_speed, config.max_speed);
+        });
+}
+
+/// Registers the fixed-rate grid-build and steering systems, gated so the
+/// whole chain is a no-op while paused (except for a single-stepped tick).
+// Not called from non-test code yet: `SimulationPlugin` (Task 9) wires every
+// module's `plugin` into the app. This module's own tests already call it
+// directly, so a plain `#[expect(dead_code)]` would be "unfulfilled" (and
+// thus itself a warning) in the `cfg(test)` build; gating the expectation to
+// the non-test build keeps the check where the dead code actually is, and
+// still tells us the day the Task 9 wiring makes it live everywhere.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into SimulationPlugin in Task 9")
+)]
+pub(crate) fn plugin(app: &mut App) {
+    app.configure_sets(
+        FixedUpdate,
+        (SimSet::BuildGrid, SimSet::Steer, SimSet::EndTick)
+            .chain()
+            .run_if(simulation_should_run),
+    )
+    .add_systems(
+        FixedUpdate,
+        (
+            build_grid.in_set(SimSet::BuildGrid),
+            steer_boids.in_set(SimSet::Steer),
+            clear_step_request.in_set(SimSet::EndTick),
+        ),
+    );
 }
 
 #[cfg(test)]
@@ -424,5 +569,169 @@ mod tests {
             "infinite velocity must not propagate, got {v:?}"
         );
         assert!((v.length() - 80.0).abs() < 1e-3, "got {v:?}");
+    }
+
+    fn sim_app(config: SimConfig) -> App {
+        let bounds = Vec2::new(config.width, config.height);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Time::<Fixed>::from_hz(config.tick_hz))
+            .insert_resource(WorldBounds(bounds))
+            .insert_resource(Grid(SpatialGrid::new(bounds, config.perception_radius)))
+            .init_resource::<SimPaused>()
+            .init_resource::<StepOnce>()
+            .init_resource::<crate::boid::Pointer>()
+            .insert_resource(config);
+        crate::flocking::plugin(&mut app);
+        app
+    }
+
+    fn tick(app: &mut App, times: usize) {
+        for _ in 0..times {
+            app.world_mut().run_schedule(FixedUpdate);
+        }
+    }
+
+    #[test]
+    fn build_grid_indexes_every_boid() {
+        let mut app = sim_app(SimConfig::default());
+        for i in 0..10 {
+            app.world_mut().spawn((
+                Boid,
+                Velocity(Vec2::X * 100.0),
+                Transform::from_xyz(i as f32 * 10.0, 0.0, 0.0),
+            ));
+        }
+        tick(&mut app, 1);
+        assert_eq!(app.world().resource::<Grid>().0.len(), 10);
+    }
+
+    #[test]
+    fn build_grid_does_not_accumulate_across_ticks() {
+        let mut app = sim_app(SimConfig::default());
+        app.world_mut()
+            .spawn((Boid, Velocity(Vec2::X * 100.0), Transform::default()));
+        tick(&mut app, 5);
+        assert_eq!(
+            app.world().resource::<Grid>().0.len(),
+            1,
+            "the grid must be cleared each tick, not appended to"
+        );
+    }
+
+    #[test]
+    fn steering_changes_velocity() {
+        let mut app = sim_app(SimConfig::default());
+        let a = app
+            .world_mut()
+            .spawn((
+                Boid,
+                Velocity(Vec2::new(100.0, 0.0)),
+                Transform::from_xyz(0.0, 0.0, 0.0),
+            ))
+            .id();
+        app.world_mut().spawn((
+            Boid,
+            Velocity(Vec2::new(0.0, 100.0)),
+            Transform::from_xyz(10.0, 0.0, 0.0),
+        ));
+
+        let before = app.world().get::<Velocity>(a).unwrap().0;
+        tick(&mut app, 1);
+        let after = app.world().get::<Velocity>(a).unwrap().0;
+        assert_ne!(before, after, "a boid with a neighbour should be steered");
+    }
+
+    #[test]
+    fn steering_respects_the_speed_clamp() {
+        let config = SimConfig {
+            boids: 0,
+            ..Default::default()
+        };
+        let (min, max) = (config.min_speed, config.max_speed);
+        let mut app = sim_app(config);
+        for i in 0..20 {
+            app.world_mut().spawn((
+                Boid,
+                Velocity(Vec2::new(5000.0, 0.0)),
+                Transform::from_xyz(i as f32, 0.0, 0.0),
+            ));
+        }
+        tick(&mut app, 3);
+        let mut query = app.world_mut().query_filtered::<&Velocity, With<Boid>>();
+        for velocity in query.iter(app.world()) {
+            let speed = velocity.0.length();
+            assert!(speed <= max + 1e-2, "speed {speed} exceeded max {max}");
+            assert!(speed >= min - 1e-2, "speed {speed} below min {min}");
+        }
+    }
+
+    #[test]
+    fn a_lone_boid_in_open_space_keeps_a_finite_velocity() {
+        let mut app = sim_app(SimConfig::default());
+        let id = app
+            .world_mut()
+            .spawn((Boid, Velocity(Vec2::new(100.0, 0.0)), Transform::default()))
+            .id();
+        tick(&mut app, 60);
+        let v = app.world().get::<Velocity>(id).unwrap().0;
+        assert!(v.is_finite(), "velocity became {v:?}");
+    }
+
+    #[test]
+    fn pausing_stops_the_simulation() {
+        let mut app = sim_app(SimConfig::default());
+        let id = app
+            .world_mut()
+            .spawn((
+                Boid,
+                Velocity(Vec2::new(100.0, 0.0)),
+                Transform::from_xyz(0.0, 0.0, 0.0),
+            ))
+            .id();
+        app.world_mut().spawn((
+            Boid,
+            Velocity(Vec2::Y * 100.0),
+            Transform::from_xyz(10.0, 0.0, 0.0),
+        ));
+        app.world_mut().resource_mut::<SimPaused>().0 = true;
+
+        let before = app.world().get::<Velocity>(id).unwrap().0;
+        tick(&mut app, 10);
+        assert_eq!(app.world().get::<Velocity>(id).unwrap().0, before);
+    }
+
+    #[test]
+    fn single_step_advances_exactly_one_tick_then_re_pauses() {
+        let mut app = sim_app(SimConfig::default());
+        let id = app
+            .world_mut()
+            .spawn((
+                Boid,
+                Velocity(Vec2::new(100.0, 0.0)),
+                Transform::from_xyz(0.0, 0.0, 0.0),
+            ))
+            .id();
+        app.world_mut().spawn((
+            Boid,
+            Velocity(Vec2::Y * 100.0),
+            Transform::from_xyz(10.0, 0.0, 0.0),
+        ));
+        app.world_mut().resource_mut::<SimPaused>().0 = true;
+        app.world_mut().resource_mut::<StepOnce>().0 = true;
+
+        tick(&mut app, 1);
+        let after_step = app.world().get::<Velocity>(id).unwrap().0;
+        assert!(
+            !app.world().resource::<StepOnce>().0,
+            "StepOnce must consume itself"
+        );
+
+        tick(&mut app, 5);
+        assert_eq!(
+            app.world().get::<Velocity>(id).unwrap().0,
+            after_step,
+            "the simulation must be paused again after a single step"
+        );
     }
 }
