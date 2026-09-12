@@ -168,3 +168,100 @@ help: trait `RngExt` which provides `random_range` is implemented but not in sco
 
 Verified against `Cargo.lock`: this project pins `rand 0.10.2` / `rand_core
 0.10.1` / `rand_chacha 0.10.0`, matching the registry copies cited above.
+
+### Task 5 (`src/boid.rs`): `SimConfig` must derive `Resource`, or every `Res<SimConfig>` system fails to compile
+
+Task 1's brief (and `src/config.rs` as committed) gives `SimConfig` only
+`#[derive(Clone, Debug, PartialEq)]`. But `spawn_boids` (Task 5) takes
+`config: Res<SimConfig>`, and the task-5 brief's own test helper does
+`.insert_resource(config)` on a bare `SimConfig`. Grepping ahead, this is not
+a one-off: task-6, task-7, task-8 and task-9's briefs all also take
+`config: Res<SimConfig>` / `config: SimConfig` with no wrapper type anywhere —
+so the whole plan assumes `SimConfig: Resource`, and Task 1 simply omitted the
+derive.
+
+Verbatim compiler errors seen building `src/boid.rs` against `src/config.rs`
+as committed:
+
+```
+error[E0277]: `SimConfig` is not a `Resource`
+   --> src/boid.rs:73:13
+    |
+ 73 |     config: Res<SimConfig>,
+    |             ^^^^^^^^^^^^^^ invalid `Resource`
+    |
+    = note: consider annotating `SimConfig` with `#[derive(Resource)]`
+
+error[E0609]: no field `boids` on type `bevy::bevy_ecs::change_detection::Res<'_, SimConfig>`
+  --> src/boid.rs:78:24
+```
+
+Fix applied (in `src/config.rs`, not `src/boid.rs`, since the type lives
+there): added `use bevy::ecs::resource::Resource;` and put `Resource` first in
+`SimConfig`'s derive list. This does not compromise config.rs's "no Bevy
+systems, no platform specifics" design goal — deriving a marker trait adds no
+systems and does not change how the struct is constructed on any platform, it
+only makes the existing struct usable as `Res<SimConfig>`.
+
+Also confirmed by reading `bevy_ecs_macros-0.19.1/src/resource.rs`:
+`#[derive(Resource)]` expands to a full `Component` impl (`Resource: Component`
+per `bevy_ecs-0.19.1/src/resource.rs:87`) *plus* the `Resource` marker impl —
+so hand-writing `impl Resource for SimConfig {}` to avoid touching `config.rs`
+is not a viable shortcut; the derive macro is doing real work
+(`derive_component.impl_component`), not just satisfying a marker trait.
+
+### Task 5 (`src/boid.rs`): `Time::<Virtual>::advance_by` is silently overwritten by `TimePlugin`'s `time_system` on the very next `app.update()`
+
+The task-5 brief's integration tests call
+`app.world_mut().resource_mut::<Time<Virtual>>().advance_by(Duration::from_secs_f32(0.5))`
+then `app.update()`, expecting `integrate_positions`'s `Res<Time>` to see that
+delta. It does exist (`bevy_time-0.19.1/src/time.rs:223`), but this does not
+work: `TimePlugin` (part of `MinimalPlugins`) registers `time_system` in
+`First`, which runs before `Update` on *every* `app.update()` call and
+unconditionally does:
+
+```rust
+// bevy_time-0.19.1/src/virt.rs:280
+pub fn update_virtual_time(current: &mut Time, virt: &mut Time<Virtual>, real: &Time<Real>) {
+    let raw_delta = real.delta();
+    virt.advance_with_raw_delta(raw_delta);   // overwrites virt.delta from real's delta
+    *current = virt.as_generic();             // then overwrites the generic Time resource
+}
+```
+
+`advance_with_raw_delta` sets `delta` (not additive) from `Time<Real>`'s
+wall-clock delta, so whatever was set on `Time<Virtual>` immediately before
+`app.update()` is gone before `Update` (and `integrate_positions`) ever runs.
+Concretely, in a headless test this made `integrate_positions` see
+`delta_secs() == 0.0` every time, so
+`integration_moves_a_boid_along_its_velocity` failed with `x = 0`.
+
+Verified fix: `bevy_time`'s own test suite
+(`fixed_main_schedule_should_run_with_time_plugin_enabled`,
+`bevy_time-0.19.1/src/lib.rs:246`) drives deterministic time by inserting
+`TimeUpdateStrategy::ManualDuration(duration)` as a resource and just calling
+`app.update()` — that resource is what `time_system` reads to build
+`Time<Real>`'s delta, instead of the wall clock. Two further gotchas verified
+against `bevy_time-0.19.1/src/real.rs:88-109`:
+
+- `Time::<Real>::update_with_instant` returns *without* advancing on the very
+  first call ever (there is no previous instant to diff against — it only
+  records a baseline). So the **first** `app.update()` after inserting
+  `TimeUpdateStrategy::ManualDuration` always reports `delta == 0`; the
+  configured duration only takes effect from the second `app.update()`
+  onward. Bevy's own test above accounts for this explicitly ("Frame 0:
+  Fixed update should not have run yet").
+- `Time::<Virtual>::DEFAULT_MAX_DELTA` is 250ms
+  (`bevy_time-0.19.1/src/virt.rs:79`), so a `ManualDuration` larger than that
+  (our tests use 0.5s/1.0s) is silently clamped to 250ms by
+  `advance_with_raw_delta`. Harmless for assertions that only check "moved at
+  all" / "stayed in bounds", but worth knowing before asserting an exact
+  distance travelled in a test.
+
+Corrected pattern used in `src/boid.rs`'s tests:
+
+```rust
+app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(0.5)));
+app.update(); // warm-up: establishes Time<Real>'s baseline instant, delta == 0
+app.update(); // delta now reflects the configured duration (clamped to 250ms max)
+```

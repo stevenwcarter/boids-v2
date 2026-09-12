@@ -4,12 +4,19 @@
 
 use core::fmt;
 
+use bevy::ecs::resource::Resource;
+
 /// Every tunable of the simulation.
 ///
 /// Constructed by [`crate::cli`] on native targets. On WebAssembly a future
 /// entry point will build the same struct from query parameters; nothing else
 /// in the crate needs to change for that to work.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// Derives `Resource` (rather than being wrapped at the ECS boundary) because
+/// every downstream system from Task 5 onward reads it as `Res<SimConfig>`
+/// directly; construction stays identical on every platform; deriving the
+/// trait adds no systems or platform-specific code.
+#[derive(Resource, Clone, Debug, PartialEq)]
 pub struct SimConfig {
     /// Number of boids to spawn.
     pub boids: usize,
