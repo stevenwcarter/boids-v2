@@ -135,3 +135,36 @@ never actually been using mold, with no warning of any kind.
 ## Discovered during implementation
 
 <!-- Implementers: append below. Include the compiler error verbatim where relevant. -->
+
+### Task 2 (`src/spatial.rs`): `rand` 0.10's `random_range` needs `RngExt` in scope, not just `Rng`
+
+The task-2 brief's test module imported `use rand::{Rng, SeedableRng};` and called
+`rng.random_range(...)`. That does not compile: in `rand` 0.10.2,
+`rand::Rng` is a re-export of `rand_core::Rng` (`$R/rand-0.10.2/src/lib.rs:59`),
+which only has `next_u32`/`next_u64`/`fill_bytes`
+(`$R/rand_core-0.10.1/src/lib.rs:49`). `random_range` lives on a *different*
+trait, `RngExt` (`$R/rand-0.10.2/src/rng.rs:56` — `pub trait RngExt: Rng`,
+blanket-implemented for every `Rng` at line 321), and its own doc comment says
+plainly: "This trait must usually be brought into scope via `use rand::RngExt;`
+or `use rand::prelude::*;`". Correction applied: `use rand::{RngExt, SeedableRng};`
+(dropping the now-unused `Rng` import, which would otherwise trip
+`unused_imports` under `-D warnings`).
+
+Verbatim compiler error reproduced with the brief's original import:
+
+```
+error[E0599]: no method named `random_range` found for struct `ChaCha8Rng` in the current scope
+   --> src/spatial.rs:291:25
+    |
+291 |                     rng.random_range(-half.y..half.y),
+    |                         ^^^^^^^^^^^^
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: trait `RngExt` which provides `random_range` is implemented but not in scope; perhaps you want to import it
+    |
+130 +     use rand::RngExt;
+    |
+```
+
+Verified against `Cargo.lock`: this project pins `rand 0.10.2` / `rand_core
+0.10.1` / `rand_chacha 0.10.0`, matching the registry copies cited above.
