@@ -68,10 +68,10 @@ that added this README) — if it ever looks stale, regenerate it from
 | `--min-speed <U/S>` | `80` | Minimum speed, world units per second. Boids never stop |
 | `--max-force <U/S²>` | `400` | Maximum steering force per tick, world units per second squared |
 | `--perception-radius <U>` | `45` | Neighbours within this distance influence a boid |
-| `--separation-radius <U>` | `35` | Neighbours within this distance are actively avoided |
-| `--separation-weight <F>` | `2.2` | Weight of the separation rule |
+| `--separation-radius <U>` | `40` | Neighbours within this distance are actively avoided |
+| `--separation-weight <F>` | `2` | Weight of the separation rule |
 | `--alignment-weight <F>` | `1` | Weight of the alignment rule |
-| `--cohesion-weight <F>` | `0.8` | Weight of the cohesion rule |
+| `--cohesion-weight <F>` | `0.6` | Weight of the cohesion rule |
 | `--edge-margin <U>` | `120` | Width of the band along each edge in which boids turn back |
 | `--edge-turn-strength <F>` | `400` | Turn-back force at the wall |
 | `--pointer-radius <U>` | `200` | Radius of the mouse pointer's influence |

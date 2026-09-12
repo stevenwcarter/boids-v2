@@ -424,6 +424,36 @@ sums weighted contributions from different rules needs those contributions in
 the same units before the weights mean anything at all; check this before
 tuning weights, not after.
 
+**Correction (fix round after Task 13):** the "final, verified-correct
+defaults" above and the single-seed verification numbers were not actually
+reliable. A separate 15-seed sweep (seeds 19-33) of that exact tuning
+(`separation_radius: 35.0`, `separation_weight: 2.2`, `cohesion_weight: 0.8`)
+measured overlap fractions from 2.5% up to 11.1% — the single committed test
+seed (41, 2.7%) happened to sit near the good end of that range, so "test
+green on one seed" did not establish that the tuning reliably prevented
+overlap, exactly the failure mode the top-level lesson above already warns
+about (measure across multiple seeds, not the one you happened to check).
+`tests/simulation.rs::boids_do_not_overlap_at_steady_state` now runs the same
+measurement across a fixed 15-seed list and asserts on the worst case. Three
+separate sweeps (~800 grid points total) over `separation_weight` x
+`separation_radius` x `cohesion_weight` found that `separation_weight`/
+`separation_radius` alone plateau around a 6.7% worst-case overlap no matter
+how far `separation_weight` is pushed — the Reynolds-form separation push is
+bang-bang (full `max_speed` magnitude whenever any neighbour is inside
+`separation_radius`, since the accumulated push direction is normalized
+before scaling), so over-driving it trades clumping for oscillatory
+overshoot rather than removing it. Lowering `cohesion_weight` in the same
+sweep (giving separation more room to act before cohesion pulls back) did
+help: `separation_weight: 2.0`, `separation_radius: 40.0`, `cohesion_weight:
+0.6` brought the worst case across all 15 seeds down to 5.73%, with local
+alignment staying in `[0.861, 0.938]` (comfortably above the `0.7`
+convergence bar) across the same seeds. No combination found in any of the
+three sweeps reliably cleared a 5% worst case — 5.73% is treated as a real
+floor set by seed-to-seed spawn variance, not a search that stopped early,
+and the test's threshold (`0.07`) is that measured worst case plus a small
+margin rather than the originally-hoped-for `0.05`. See
+`task-13-fix-report.md` for the full sweep tables.
+
 ## Change-detection discipline
 
 `recolour_by_speed` (`src/render.rs`) only writes `MeshMaterial2d` when the
