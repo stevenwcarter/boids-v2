@@ -1,0 +1,7 @@
+target
+.git
+.gitignore
+docs
+.superpowers
+*.md
+!README.md
