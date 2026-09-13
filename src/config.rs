@@ -8,7 +8,7 @@ use bevy::ecs::resource::Resource;
 
 /// Every tunable of the simulation.
 ///
-/// Constructed by [`crate::cli`] on native targets. On WebAssembly a future
+/// Constructed by `crate::cli` on native targets. On WebAssembly a future
 /// entry point will build the same struct from query parameters; nothing else
 /// in the crate needs to change for that to work.
 ///

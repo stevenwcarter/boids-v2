@@ -1,8 +1,11 @@
 //! URL query parameters to [`SimConfig`].
 //!
 //! Platform-free on purpose: the parsing is testable on the host, and
-//! [`crate::web`] is a thin `web-sys` shim over it. This mirrors how
-//! [`crate::cli`] is a thin `clap` layer over the same plain-data config.
+//! `crate::web` is a thin `web-sys` shim over it. This mirrors how
+//! `crate::cli` is a thin `clap` layer over the same plain-data config.
+//! (Plain code spans, not links: `cli` and `web` are mutually exclusive under
+//! target-family cfg, so a link to either is unresolved when building docs
+//! for the other target.)
 //!
 //! Nothing here ever fails. A bad parameter produces a warning and leaves the
 //! field at its default, because a running simulation with a console warning
@@ -93,7 +96,7 @@ fn apply_pair(config: &mut SimConfig, key: &str, value: &str, warnings: &mut Vec
 
 /// `RRGGBB`, optionally prefixed with `#`, `0x` or `0X`.
 ///
-/// Duplicated in spirit from [`crate::cli`], which cannot be shared because
+/// Duplicated in spirit from `crate::cli`, which cannot be shared because
 /// that module is compiled out on wasm.
 fn parse_hex_colour(raw: &str) -> Result<u32, String> {
     let cleaned = raw
