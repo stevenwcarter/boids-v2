@@ -281,18 +281,35 @@ server {
     index index.html;
 
     server_tokens off;
-    gzip_static on;
+    gzip_static always;
+    gunzip on;
 
     location / {
-        try_files $uri $uri/ =404;
         add_header Cache-Control "no-cache" always;
     }
 }
 ```
 
-`gzip_static on` serves a pre-compressed `file.gz` when the client accepts
-gzip, and the original otherwise. Both files must be present. Compression
-happens once at image build time rather than per request.
+`gzip_static always` serves the pre-compressed `.gz` unconditionally — for
+*every* request, regardless of the client's `Accept-Encoding` header — rather
+than nginx's more common `gzip_static on`, which falls back to a plain
+original when the client can't accept gzip. There is no plain original to
+fall back to: the wasm and js ship `.gz`-only (see "Invariants," #5).
+`gunzip on` is what makes that safe: for the rare client that cannot decode
+gzip, it decompresses the stored `.gz` on the fly. Compression itself still
+happens once at image build time, not per request.
+
+**`try_files $uri $uri/ =404;` must not be reintroduced into this `location`
+block.** `try_files` stats the *plain* `$uri` itself before the static
+content handler gets a chance to substitute `$uri.gz`, so with the wasm and
+js shipped gzip-only it 404s them outright — regardless of what
+`Accept-Encoding` says — rather than falling through to `gzip_static`/
+`gunzip` (verified against the running container). Leaving `try_files` out
+lets the default static handler resolve the request and transparently check
+for the `.gz`, which is exactly what `gzip_static always` needs. A request
+for a path missing in both plain and `.gz` form still 404s via that default
+handler; a directory with no index file returns 403, since `autoindex` is
+off (also verified in a running container).
 
 No `types { }` block: the image already maps `.wasm` to `application/wasm`.
 No `daemon off;`: the official entrypoint supplies it.
@@ -322,12 +339,17 @@ FROM rust:1.98.1-slim-trixie AS build
 1. `apt-get install --no-install-recommends curl ca-certificates` (the slim
    image has neither), then `rustup target add wasm32-unknown-unknown`.
 2. **Version lockstep.** Copy `Cargo.lock` alone, read the `wasm-bindgen`
-   version out of it, download
+   version out of it — a `[ -n "$WB" ] || exit 1` guard fails the build
+   loudly if that grep comes back empty, rather than silently constructing a
+   broken download URL — then download
    `wasm-bindgen-<V>-x86_64-unknown-linux-musl.tar.gz` plus its published
    `.sha256sum`, verify, *then* extract. Never pipe an unverified tarball into
    `tar`. Deriving the version from the lockfile rather than pinning it twice
    means the CLI can never drift from the crate — the single most common wasm
-   build failure. A version with no musl release fails the build loudly.
+   build failure. A version with no musl release fails the build loudly. The
+   release asset is hardcoded to `x86_64-unknown-linux-musl`; building this
+   image on or for arm64 will need a `TARGETARCH` branch here to select the
+   matching wasm-bindgen release asset — not implemented.
 3. Copy the source, then:
    ```
    RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
@@ -337,9 +359,13 @@ FROM rust:1.98.1-slim-trixie AS build
    graph via Bevy's own `ahash` (through `winit`) and `uuid` (through
    `bevy_asset`), regardless of this crate's own dependency hygiene. Without
    the cfg, the build fails to compile for `wasm32-unknown-unknown`.
-4. `wasm-bindgen --target web --remove-name-section --remove-producers-section
-   --out-dir /dist <wasm>`
-5. Copy `web/index.html` into `/dist`, then `gzip -9 -k` the `.wasm` and `.js`.
+4. `wasm-bindgen --target web --no-typescript --remove-name-section
+   --remove-producers-section --out-dir /dist <wasm>`. `--no-typescript`
+   means no `.d.ts` files ship; nothing in this project consumes them.
+5. Copy `web/index.html` into `/dist`, then `gzip -9 -k` it, keeping the
+   plain original alongside the `.gz` (see "Invariants," #5). Then
+   `gzip -9` — no `-k` — the `.wasm` and `.js`: those two ship gzip-only, so
+   there is no plain copy left on disk for either.
 
 BuildKit cache mounts on `/usr/local/cargo/registry`, `/usr/local/cargo/git`
 and `/src/target` make rebuilds after a source-only change fast. The first
@@ -348,11 +374,15 @@ build compiles all of Bevy for wasm and will take several minutes.
 **Stage 2 — serve**
 
 ```dockerfile
-FROM nginx:alpine-slim
+FROM nginx:1.31-alpine-slim
 COPY --from=build /dist /usr/share/nginx/html
 COPY web/default.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
 ```
+
+The base image is pinned to `nginx:1.31-alpine-slim` rather than the
+floating `alpine-slim` tag used during exploration (see "Verified facts"),
+so a later rebuild cannot silently land on a different nginx minor version.
 
 No `CMD` override — the base image's entrypoint is correct.
 
@@ -409,7 +439,16 @@ Scripted and run by the implementer, with real output recorded:
 4. `curl -sI -H 'Accept-Encoding: gzip' .../<wasm>` → `Content-Encoding: gzip`,
    `Content-Type: application/wasm`.
 5. The same URL **without** `Accept-Encoding: gzip` → 200 and no
-   `Content-Encoding`, proving the uncompressed fallback is present.
+   `Content-Encoding`. This no longer proves a stored plain original exists —
+   the wasm ships gzip-only, so there isn't one. The 200 instead comes from
+   `gunzip on` decompressing the `.gz` on the fly for a client that (per its
+   request) cannot accept gzip. The assertion that now matters is the body
+   length: it must come back as the full 21,812,226 decompressed bytes, not
+   the roughly 4.9 MB compressed size. A mislabelled or misconfigured gzip
+   response — served straight off disk with the wrong headers — would also
+   return 200 with no `Content-Encoding`, just with the compressed bytes
+   read verbatim: silent corruption that a status-code-only check would
+   never catch. That is the failure mode this check exists to catch.
 6. `curl -sI` a missing path → 404, not the index.
 
 ### Browser verification
