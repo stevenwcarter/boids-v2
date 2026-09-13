@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Boids</title>
+<!-- Suppresses the browser's automatic /favicon.ico request, which otherwise
+     404s on every load (and logs an nginx error) since this build ships no
+     icon file. -->
+<link rel="icon" href="data:,">
+
 <style>
   html, body {
     margin: 0;
@@ -28,6 +33,11 @@
     display: block;
     width: 100%;
     height: 100%;
+    /* winit's `prevent_default_event_handling: false` (src/lib.rs) also
+       stops it suppressing drag-selection, alongside contextmenu -- see the
+       listener below. Without this a drag across the canvas can select
+       page text instead of steering the flock. */
+    user-select: none;
   }
 
   #loading, #hint {
@@ -78,6 +88,19 @@
   <script type="module">
     import init from './boid_flocking_v2.js';
     const loading = document.getElementById('loading');
+
+    // winit's `prevent_default_event_handling: false` (src/lib.rs) is scoped
+    // by Bevy's own doc comment to F5/Ctrl+R/F12, but the same flag also
+    // gates winit's suppression of the browser's `contextmenu` event
+    // (verified against
+    // winit-0.30.13/src/platform_impl/web/web_sys/canvas.rs:434-441). With
+    // the flag off, right-click opens the native menu over the canvas unless
+    // the page prevents it itself -- load-bearing here, since right-drag is
+    // bound to repel.
+    document.getElementById('boids').addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+    });
+
     init()
       .then(() => loading.remove())
       .catch((err) => {

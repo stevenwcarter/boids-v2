@@ -15,7 +15,7 @@ pub fn start() {
     console_error_panic_hook::set_once();
 
     let pairs = query_pairs();
-    let seed_supplied = pairs.iter().any(|(key, _)| key == "seed");
+    let seed_key_present = pairs.iter().any(|(key, _)| key == "seed");
 
     let (mut config, warnings) = config_from_pairs(pairs);
 
@@ -27,12 +27,27 @@ pub fn start() {
 
     // A page load with no explicit ?seed= should differ each time; with one,
     // it must be reproducible. `config.seed` is already set from the
-    // parameter when one was supplied, so this only fills in the absent case
-    // -- comparing against `DEFAULT_SEED` instead would misfire for a user
-    // who legitimately passes that exact value.
-    if !seed_supplied {
+    // parameter when one was supplied and parsed cleanly, so this only fills
+    // in the remaining cases -- comparing against `DEFAULT_SEED` instead
+    // would misfire for a user who legitimately passes that exact value.
+    //
+    // An unparseable `?seed=` (e.g. `?seed=banana`) still counts as "no seed
+    // supplied": `apply_pair` already warned above and left `config.seed`
+    // untouched, so treating the key as present here would silently pin
+    // every such reload to `SimConfig::default().seed` (`DEFAULT_SEED`)
+    // instead of the varying seed a missing key gets.
+    let seed_was_parsed = seed_key_present
+        && !warnings
+            .iter()
+            .any(|warning| warning.starts_with("ignoring `seed="));
+    if !seed_was_parsed {
         config.seed = entropy_seed();
     }
+
+    // The native binary prints its seed to stdout on every run (`main.rs`)
+    // so a run can be reproduced later; the browser has no stdout, so this
+    // is the web equivalent.
+    web_sys::console::log_1(&JsValue::from_str(&format!("seed: {}", config.seed)));
 
     crate::run(config);
 }

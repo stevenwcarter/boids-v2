@@ -27,6 +27,12 @@ WORKDIR /src
 # so verification uses the release's own published .sha256sum. Download and
 # verify BEFORE extracting — never pipe an unverified tarball into tar.
 #
+# What this check does NOT cover: both the tarball and its .sha256sum come
+# from the same GitHub release, fetched over the same connection. This is
+# integrity against corruption or an accidental asset swap, not provenance —
+# it does not defend against a bad actor able to publish to that release,
+# who could replace both files together in one action.
+#
 # The release asset is hardcoded to x86_64-unknown-linux-musl. Building this
 # image on/for arm64 will need a TARGETARCH branch here to pick the matching
 # wasm-bindgen release asset.
@@ -50,11 +56,16 @@ COPY web ./web
 # RUSTFLAGS is mandatory, not tuning: getrandom is in the graph via Bevy's own
 # ahash (through winit) and uuid (through bevy_asset), so the wasm build does
 # not compile without a backend selected. This is Bevy's dependency, not ours.
+#
+# --locked: the whole version-lockstep design above rests on Cargo.lock being
+# authoritative -- the wasm-bindgen CLI version is read straight out of it.
+# Without --locked, cargo is free to re-resolve and silently build against a
+# crate version the CLI download above never saw.
 RUN --mount=type=cache,id=boids-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=boids-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=boids-target,target=/src/target \
     RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
-    cargo build --lib --profile wasm-release --target wasm32-unknown-unknown \
+    cargo build --locked --lib --profile wasm-release --target wasm32-unknown-unknown \
  && wasm-bindgen --target web --no-typescript \
       --remove-name-section --remove-producers-section \
       --out-dir /dist \

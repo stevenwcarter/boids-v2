@@ -1,6 +1,7 @@
 //! Simulation tunables. Plain data: no Bevy systems, no platform specifics,
-//! so the same struct can be produced by the native CLI or by a future
-//! WebAssembly entry point reading `URLSearchParams`.
+//! so the same struct is produced by the native CLI (`crate::cli`) and by
+//! the WebAssembly entry point reading `URLSearchParams` (`crate::web`, via
+//! `crate::params`).
 
 use core::fmt;
 
@@ -8,9 +9,8 @@ use bevy::ecs::resource::Resource;
 
 /// Every tunable of the simulation.
 ///
-/// Constructed by `crate::cli` on native targets. On WebAssembly a future
-/// entry point will build the same struct from query parameters; nothing else
-/// in the crate needs to change for that to work.
+/// Constructed by `crate::cli` on native targets; on WebAssembly, by
+/// `crate::web` (via `crate::params`) from query parameters instead.
 ///
 /// Derives `Resource` (rather than being wrapped at the ECS boundary) because
 /// every downstream system from Task 5 onward reads it as `Res<SimConfig>`
@@ -132,6 +132,25 @@ impl fmt::Display for ConfigError {
 }
 
 impl core::error::Error for ConfigError {}
+
+/// `RRGGBB`, optionally prefixed with `#`, `0x` or `0X`.
+///
+/// Shared by `crate::cli` (a clap `value_parser`) and `crate::params` (URL
+/// query parsing): the two modules are mutually exclusive under
+/// `target_family = "wasm"`, but this function has no platform dependency, so
+/// it lives here rather than as two copies pinned only by comments saying
+/// they agree.
+pub(crate) fn parse_hex_colour(raw: &str) -> Result<u32, String> {
+    let cleaned = raw
+        .strip_prefix('#')
+        .or_else(|| raw.strip_prefix("0x"))
+        .or_else(|| raw.strip_prefix("0X"))
+        .unwrap_or(raw);
+    if cleaned.len() != 6 {
+        return Err(format!("expected 6 hex digits (RRGGBB), got `{raw}`"));
+    }
+    u32::from_str_radix(cleaned, 16).map_err(|_| format!("`{raw}` is not valid RRGGBB hex"))
+}
 
 impl SimConfig {
     /// Check every constraint the simulation relies on.
@@ -340,6 +359,33 @@ mod tests {
             cfg.validate(),
             Err(ConfigError::EdgeMarginTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn parse_hex_colour_accepts_bare_hex() {
+        assert_eq!(parse_hex_colour("ff8800"), Ok(0xff_88_00));
+    }
+
+    #[test]
+    fn parse_hex_colour_accepts_hash_prefix() {
+        assert_eq!(parse_hex_colour("#ff8800"), Ok(0xff_88_00));
+    }
+
+    #[test]
+    fn parse_hex_colour_accepts_0x_prefix() {
+        assert_eq!(parse_hex_colour("0xff8800"), Ok(0xff_88_00));
+        assert_eq!(parse_hex_colour("0XFF8800"), Ok(0xff_88_00));
+    }
+
+    #[test]
+    fn parse_hex_colour_rejects_wrong_length() {
+        assert!(parse_hex_colour("fff").is_err());
+        assert!(parse_hex_colour("ff88000").is_err());
+    }
+
+    #[test]
+    fn parse_hex_colour_rejects_non_hex_digits() {
+        assert!(parse_hex_colour("zzzzzz").is_err());
     }
 
     #[test]

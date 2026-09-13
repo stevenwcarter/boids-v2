@@ -573,7 +573,16 @@ never sets, the signatures that matter for query-string parsing are:
   Ctrl+R, F12, etc. from reaching the browser while the canvas has focus.
   `src/lib.rs`'s wasm branch of `run()` sets this `false`: a full-tab page
   stealing the reload key is hostile, and `overflow: hidden` on the page
-  means there is nothing for Space to scroll anyway.
+  means there is nothing for Space to scroll anyway. **The flag is broader
+  than Bevy's doc comment suggests**: in winit itself (not Bevy) the same
+  flag also gates suppression of the `contextmenu` event --
+  `winit-0.30.13/src/platform_impl/web/web_sys/canvas.rs:434-441`'s
+  `on_context_menu` checks the identical `prevent_default` cell. So setting
+  it `false` also re-enables the browser's native right-click menu over the
+  canvas; verified live by dispatching a cancelable `contextmenu`
+  `PointerEvent` on `#boids` and seeing `defaultPrevented: false`. A page that
+  binds an action to right-click (this one binds repel) must call
+  `event.preventDefault()` on `contextmenu` itself -- see `web/index.html`.
 
 ## Native `cargo clippy` cannot see code gated on `target_family = "wasm"`
 

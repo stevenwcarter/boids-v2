@@ -6,6 +6,11 @@ description = "A 2D boids flocking simulation built with Bevy"
 
 # cdylib is what wasm-bindgen post-processes. rlib is what keeps the binary
 # target and the whole test suite linking -- dropping it breaks `cargo test`.
+# Cargo cannot make crate-type target-conditional, so every *native* build
+# pays for the wasm-only cdylib too: it links a libboid_flocking_v2.so
+# alongside the binary (~1.2 GB in a debug build) and pays an extra link pass
+# nothing native actually uses. A comment, not a fix -- there is no per-target
+# crate-type in Cargo today.
 [lib]
 crate-type = ["cdylib", "rlib"]
 

@@ -17,8 +17,11 @@ pub enum FrameSet {
 
 /// Keep the simulation extent equal to the window's logical size.
 ///
-/// A resource rather than a constant so resizing works, and so a wasm build
-/// can point this at the canvas instead with no other change.
+/// A resource rather than a constant so resizing works. This already covers
+/// the web build too, with no wasm-specific code here: `fit_canvas_to_parent`
+/// (`src/lib.rs`) keeps the window's reported size equal to the canvas, so
+/// this system picks that up the same way it picks up a native window
+/// resize.
 pub fn sync_world_bounds(
     window: Query<&Window, With<PrimaryWindow>>,
     mut bounds: ResMut<WorldBounds>,

@@ -220,6 +220,14 @@ prevent_default_event_handling: false,
   Ctrl+R and F12 whenever the canvas has focus. On a full-tab page that is
   hostile, so it is turned off. Space still reaches the app; with
   `overflow: hidden` on the page there is nothing for it to scroll.
+- **The same flag also gates the `contextmenu` event**, not just the keys
+  above -- confirmed against
+  `winit-0.30.13/src/platform_impl/web/web_sys/canvas.rs:434-441`, where
+  `on_context_menu` calls `event.prevent_default()` behind the identical
+  `prevent_default` cell. Turning the flag off (as this design does) means
+  winit stops suppressing the browser's native right-click menu, which
+  breaks "right-drag repel" until the page itself prevents `contextmenu` --
+  see `web/index.html`'s listener.
 
 `resolution` is not set on the web path — the canvas is sized by CSS and the
 parent element.
@@ -443,12 +451,16 @@ Scripted and run by the implementer, with real output recorded:
    the wasm ships gzip-only, so there isn't one. The 200 instead comes from
    `gunzip on` decompressing the `.gz` on the fly for a client that (per its
    request) cannot accept gzip. The assertion that now matters is the body
-   length: it must come back as the full 21,812,226 decompressed bytes, not
-   the roughly 4.9 MB compressed size. A mislabelled or misconfigured gzip
-   response — served straight off disk with the wrong headers — would also
-   return 200 with no `Content-Encoding`, just with the compressed bytes
-   read verbatim: silent corruption that a status-code-only check would
-   never catch. That is the failure mode this check exists to catch.
+   length: it must come back as the full decompressed size (21,812,537 bytes
+   at the time of writing; this number moves whenever the compiled wasm
+   does, which is why `scripts/verify-image.sh` derives it from the image
+   under test — by gunzipping the `.gz` actually shipped — rather than
+   hardcoding it), not the roughly 4.9 MB compressed size. A mislabelled or
+   misconfigured gzip response — served straight off disk with the wrong
+   headers — would also return 200 with no `Content-Encoding`, just with the
+   compressed bytes read verbatim: silent corruption that a status-code-only
+   check would never catch. That is the failure mode this check exists to
+   catch.
 6. `curl -sI` a missing path → 404, not the index.
 
 ### Browser verification

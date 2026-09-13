@@ -2,7 +2,8 @@
 
 A 2D boids flocking simulation built with Bevy 0.19.1. It's a library crate
 (`boid_flocking_v2`) plus a thin CLI binary, structured so the simulation
-logic can be tested headlessly and, eventually, compiled to WebAssembly.
+logic can be tested headlessly and, via the wasm/Docker build (see README's
+"Web / Docker"), compiled to WebAssembly and served as a browser page.
 
 ## Bevy feature profile — do not widen it casually
 
@@ -81,6 +82,13 @@ RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
 **Run `cargo fmt --all` before committing.** There is no pre-commit hook in
 this repo — hand-formatting has already caused one commit to fail the fmt
 gate. Don't assume a hook will catch it.
+
+**After touching the Dockerfile, `web/`, or anything in the invariants list
+above, run `scripts/verify-image.sh`.** There is no CI here, so it's the only
+thing that actually builds the image, starts it, and checks the gzip-only
+assets, `gzip_static`/`gunzip`/`gzip_vary`, the `try_files` regression (item
+16), and the decompressed byte count against what's really shipped — the
+`cargo` commands above never touch any of that.
 
 ## Bevy learnings
 

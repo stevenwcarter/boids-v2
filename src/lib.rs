@@ -135,6 +135,17 @@ pub fn run(config: SimConfig) {
     // Ctrl+R and F12 whenever the canvas has focus -- hostile on a full-tab
     // page. Space still reaches the app; `overflow: hidden` means it has
     // nothing to scroll.
+    //
+    // The same flag ALSO gates suppression of the `contextmenu` event, not
+    // just the reload/devtools keys Bevy's own doc comment describes --
+    // confirmed against
+    // winit-0.30.13/src/platform_impl/web/web_sys/canvas.rs:434-441, where
+    // `on_context_menu` checks the identical `prevent_default` cell. Turning
+    // this flag off therefore also re-enables the browser's native
+    // right-click menu, which is load-bearing here since right-drag is bound
+    // to repel. Do NOT flip this back to `true` to fix that --
+    // `web/index.html` compensates with its own `contextmenu` listener,
+    // keeping F5/Ctrl+R/F12 suppressed.
     #[cfg(target_family = "wasm")]
     let primary_window = Window {
         title: "Boids".to_owned(),

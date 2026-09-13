@@ -11,7 +11,7 @@
 //! field at its default, because a running simulation with a console warning
 //! beats a blank page.
 
-use crate::config::SimConfig;
+use crate::config::{self, SimConfig};
 
 /// Build a [`SimConfig`] from URL query pairs.
 ///
@@ -76,7 +76,7 @@ fn apply_pair(config: &mut SimConfig, key: &str, value: &str, warnings: &mut Vec
         "seed" => set!(config.seed),
         "vsync" => set!(config.vsync),
 
-        "background" => match parse_hex_colour(value) {
+        "background" => match config::parse_hex_colour(value) {
             Ok(colour) => config.background = colour,
             Err(message) => warnings.push(format!("ignoring `{key}={value}`: {message}")),
         },
@@ -92,22 +92,6 @@ fn apply_pair(config: &mut SimConfig, key: &str, value: &str, warnings: &mut Vec
 
         _ => warnings.push(format!("ignoring unknown parameter `{key}`")),
     }
-}
-
-/// `RRGGBB`, optionally prefixed with `#`, `0x` or `0X`.
-///
-/// Duplicated in spirit from `crate::cli`, which cannot be shared because
-/// that module is compiled out on wasm.
-fn parse_hex_colour(raw: &str) -> Result<u32, String> {
-    let cleaned = raw
-        .strip_prefix('#')
-        .or_else(|| raw.strip_prefix("0x"))
-        .or_else(|| raw.strip_prefix("0X"))
-        .unwrap_or(raw);
-    if cleaned.len() != 6 {
-        return Err(format!("expected 6 hex digits (RRGGBB), got `{raw}`"));
-    }
-    u32::from_str_radix(cleaned, 16).map_err(|_| format!("`{raw}` is not valid RRGGBB hex"))
 }
 
 #[cfg(test)]
@@ -238,36 +222,61 @@ mod tests {
         assert!(config.validate().is_ok());
     }
 
+    // Runs only on the host: it reaches into `crate::cli`, which is gated off
+    // wasm (a browser has no `argv`). This test itself is what enforces "the
+    // web surface and the CLI surface must not drift" -- a hand-copied list
+    // here would just be a fourth transcription of the parameter list,
+    // exactly the kind of prose-pinned duplication that drifts silently (see
+    // `help_lists_every_tunable` in `cli.rs`, fixed the same way).
     #[test]
+    #[cfg(not(target_family = "wasm"))]
     fn every_cli_flag_name_is_accepted_as_a_parameter() {
-        // The web surface and the CLI surface must not drift. Each of these is
-        // a real SimConfig field; an unknown one would produce a warning.
-        for (key, value) in [
-            ("boids", "100"),
-            ("max-speed", "200"),
-            ("min-speed", "50"),
-            ("max-force", "300"),
-            ("perception-radius", "40"),
-            ("separation-radius", "20"),
-            ("separation-weight", "1.5"),
-            ("alignment-weight", "1.0"),
-            ("cohesion-weight", "0.5"),
-            ("edge-margin", "100"),
-            ("edge-turn-strength", "350"),
-            ("pointer-radius", "150"),
-            ("pointer-strength", "500"),
-            ("tick-hz", "60"),
-            ("boid-size", "6"),
-            ("palette-steps", "8"),
-            ("background", "#101010"),
-            ("seed", "7"),
-            ("vsync", "true"),
-        ] {
-            let (_, warnings) = parse(&[(key, value)]);
-            assert!(
-                warnings.is_empty(),
-                "`{key}` should be a recognised parameter, got {warnings:?}"
-            );
+        use clap::CommandFactory;
+
+        use crate::cli::Cli;
+
+        // `help`/`version` are clap's own auto-generated flags, not
+        // `SimConfig` fields. `width`/`height` are real flags that this
+        // module deliberately warns about and ignores -- see
+        // `width_and_height_are_ignored_with_a_warning` -- so they get a
+        // different assertion below instead of being skipped.
+        //
+        // The set of names iterated comes straight from `Cli` -- that's the
+        // anti-drift property this test exists for. The values below are
+        // just sensible test inputs for fields `SimConfig::validate` weighs
+        // against each other at their defaults (e.g. `min-speed` must not
+        // exceed the default `max-speed`); an added flag with no entry here
+        // still gets exercised, via the `_` fallback, and still fails loudly
+        // if `apply_pair` has no matching arm for it.
+        for long in Cli::command()
+            .get_arguments()
+            .filter_map(|arg| arg.get_long())
+        {
+            if long == "help" || long == "version" {
+                continue;
+            }
+            let value = match long {
+                "max-speed" => "200",
+                "min-speed" => "50",
+                "perception-radius" => "40",
+                "separation-radius" => "20",
+                "background" => "#101010",
+                "vsync" => "true",
+                _ => "1",
+            };
+            let (_, warnings) = parse(&[(long, value)]);
+            if long == "width" || long == "height" {
+                assert_eq!(
+                    warnings.len(),
+                    1,
+                    "`{long}` should warn exactly once as inert on the web, got {warnings:?}"
+                );
+            } else {
+                assert!(
+                    warnings.is_empty(),
+                    "`{long}` should be a recognised parameter, got {warnings:?}"
+                );
+            }
         }
     }
 }

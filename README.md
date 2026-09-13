@@ -64,7 +64,10 @@ snapshotter reports compressed layer bytes), so it is not the number to quote
 as "image size". For scale, the base `nginx:1.31-alpine-slim` alone is
 12.91 MB uncompressed — most of the image is nginx, not the app. The wasm
 ships gzipped at 4.9 MB; decompressed (what a client that cannot accept gzip
-would receive) it is 21,812,226 bytes (20.8 MB).
+would receive) it is 21,812,537 bytes (20.8 MB). `scripts/verify-image.sh`
+checks this figure against the image actually built rather than a number
+frozen in this file, so it can't go stale the way this exact byte count
+would after any change to the compiled wasm.
 
 **Query parameters.** Every flag in the [Configuration](#configuration) table
 below works as a URL query parameter with the leading `--` dropped, e.g.
@@ -87,6 +90,19 @@ against the built container): `init()` resolves, the console is free of
 errors and panics, the canvas fills the viewport, and query parameters
 visibly change the simulation.
 
+**Verifying the image.** `scripts/verify-image.sh` builds the image, starts
+it on an unused port, and asserts everything above that a plain `curl`/`cargo
+test` gate can't see on its own — gzip-only wasm/js with an `index.html`
+plain fallback, `gzip_static`/`gunzip`/`gzip_vary` actually working, the
+`try_files` regression this project hit once already staying fixed, the
+decompressed byte count matching what's actually shipped, and the image
+staying under the 30 MB budget — then tears the container down. There is no
+CI here, so this script is the thing to run instead:
+
+```sh
+scripts/verify-image.sh
+```
+
 **No touch input.** On phones and tablets the simulation renders and flocks,
 but tapping the canvas does nothing. Pointer interaction reads
 `MouseButton::Left` / `MouseButton::Right` and cursor position; a touch event
@@ -100,8 +116,12 @@ RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
   cargo build --lib --profile wasm-release --target wasm32-unknown-unknown
 wasm-bindgen --target web --no-typescript \
   --remove-name-section --remove-producers-section \
-  --out-dir /dist target/wasm32-unknown-unknown/wasm-release/boid_flocking_v2.wasm
+  --out-dir dist target/wasm32-unknown-unknown/wasm-release/boid_flocking_v2.wasm
 ```
+
+(`--out-dir /dist` is what the Dockerfile uses, but that's a path in the
+build stage's own filesystem where root is a given; on a dev box use a
+relative path like `dist` instead, or `/dist` will need root to create.)
 
 The `RUSTFLAGS` is mandatory, not tuning: `getrandom` ends up in the
 dependency graph via Bevy's own `ahash` (through `winit`) and `uuid` (through
@@ -167,9 +187,14 @@ that added this README) — if it ever looks stale, regenerate it from
 | `--seed <U64>` | *(none — clock-derived at startup)* | RNG seed. Same seed ⇒ same initial flock and steering dynamics (see "Determinism" below) |
 | `--vsync <BOOL>` | `true` | Cap the frame rate to the display refresh rate (`true`/`false`) |
 
-The seed actually used is printed to stdout on every run (`seed: …`), so a
-run without `--seed` can still be reproduced afterward — subject to the
-"Determinism" caveat below. `SimConfig::validate()` rejects a handful of
+The seed actually used is reported on every run — printed to stdout natively
+(`seed: …`) and logged to the browser console the same way on the web build,
+which has no stdout — so a run without `--seed`/`?seed=` can still be
+reproduced afterward — subject to the "Determinism" caveat below. An
+unparseable `?seed=` (e.g. `?seed=banana`) is treated the same as no `?seed=`
+at all: a warning names it, and a fresh seed is chosen rather than silently
+pinning the page to the same default seed on every reload.
+`SimConfig::validate()` rejects a handful of
 nonsensical combinations before the window opens — e.g. `--separation-radius`
 greater than `--perception-radius`, `--min-speed` greater than `--max-speed`,
 zero `--boids`, or a non-finite value — with a message on stderr and exit code
