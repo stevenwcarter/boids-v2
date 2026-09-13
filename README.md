@@ -11,6 +11,12 @@ WebAssembly without a rewrite (see "WebAssembly readiness" below). The
 windowed app has not been visually verified in this environment; the web
 build has, in a real browser.
 
+## Demo
+
+[See it in operation](https://boids.javapl.us)
+
+Any of the CLI flags can be passed as query parameters.
+
 ## Running
 
 ```sh
