@@ -4,10 +4,12 @@ A small, self-contained 2D boids flocking simulation built with
 [Bevy](https://bevyengine.org) 0.19. Boids steer by three classic Reynolds
 rules — separation, alignment, cohesion — plus edge avoidance and a
 mouse-driven attract/repel force, and every tunable is a command-line flag
-rather than a compile-time constant. It runs as a native desktop window today;
-the simulation logic is also built to be portable to WebAssembly later without
-a rewrite (see "WebAssembly readiness" below), though no wasm build exists yet
-and the windowed app has not been visually verified in this environment.
+rather than a compile-time constant. It runs as a native desktop window and,
+via the wasm/Docker build (see "Web / Docker" below), as a full-tab browser
+page — the simulation logic was built from the start to be portable to
+WebAssembly without a rewrite (see "WebAssembly readiness" below). The
+windowed app has not been visually verified in this environment; the web
+build has, in a real browser.
 
 ## Running
 
@@ -37,6 +39,103 @@ configuration to use for anything resembling a performance measurement.
 
 Any flag from the table below can be appended after `--`, e.g.
 `cargo run -- --boids 5000 --seed 42`.
+
+## Web / Docker
+
+The same simulation also builds to WebAssembly and runs as a full-tab browser
+page, served by a two-stage Docker image: the build stage compiles the wasm
+bundle, the serve stage is stock `nginx:1.31-alpine-slim`.
+
+```sh
+docker build -t boids .
+docker run --rm -p 8080:80 boids
+```
+
+Then open `http://localhost:8080`. The first build compiles all of Bevy for
+wasm and takes about 2m20s on this machine; BuildKit cache mounts on the
+cargo registry, cargo git and `target` directories make later builds fast as
+long as only the source changed.
+
+**Size.** The final image is **17.83 MB uncompressed**
+(`docker export <container> | wc -c`). `docker image inspect --format
+'{{.Size}}'` can report a smaller number — 12.78 MB was observed here — but
+that figure is storage-driver dependent (this install's containerd
+snapshotter reports compressed layer bytes), so it is not the number to quote
+as "image size". For scale, the base `nginx:1.31-alpine-slim` alone is
+12.91 MB uncompressed — most of the image is nginx, not the app. The wasm
+ships gzipped at 4.9 MB; decompressed (what a client that cannot accept gzip
+would receive) it is 21,812,537 bytes (20.8 MB). `scripts/verify-image.sh`
+checks this figure against the image actually built rather than a number
+frozen in this file, so it can't go stale the way this exact byte count
+would after any change to the compiled wasm.
+
+**Query parameters.** Every flag in the [Configuration](#configuration) table
+below works as a URL query parameter with the leading `--` dropped, e.g.
+`http://localhost:8080/?boids=3000&max-speed=300`. Parsing never breaks the
+page:
+
+- An unparseable value (`?boids=banana`) is warned about by name in the
+  browser console, and that field keeps its default — other, valid
+  parameters in the same URL still apply.
+- A combination that fails `SimConfig::validate()` (e.g.
+  `?separation-radius=999`) falls back to `SimConfig::default()` wholesale,
+  with a console warning naming the validation error.
+- An unknown key is warned about by name and otherwise ignored.
+- `width` and `height` are accepted but ignored: the canvas fills the tab
+  (`fit_canvas_to_parent`), so honouring a fixed size would fight the
+  viewport on the next resize.
+
+The page has been confirmed rendering in a real browser (headless Chromium
+against the built container): `init()` resolves, the console is free of
+errors and panics, the canvas fills the viewport, and query parameters
+visibly change the simulation.
+
+**Verifying the image.** `scripts/verify-image.sh` builds the image, starts
+it on an unused port, and asserts everything above that a plain `curl`/`cargo
+test` gate can't see on its own — gzip-only wasm/js with an `index.html`
+plain fallback, `gzip_static`/`gunzip`/`gzip_vary` actually working, the
+`try_files` regression this project hit once already staying fixed, the
+decompressed byte count matching what's actually shipped, and the image
+staying under the 30 MB budget — then tears the container down. There is no
+CI here, so this script is the thing to run instead:
+
+```sh
+scripts/verify-image.sh
+```
+
+**No touch input.** On phones and tablets the simulation renders and flocks,
+but tapping the canvas does nothing. Pointer interaction reads
+`MouseButton::Left` / `MouseButton::Right` and cursor position; a touch event
+produces neither. This has not been tested on a physical mobile device.
+
+**Building the wasm bundle outside Docker:**
+
+```sh
+rustup target add wasm32-unknown-unknown
+RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+  cargo build --lib --profile wasm-release --target wasm32-unknown-unknown
+wasm-bindgen --target web --no-typescript \
+  --remove-name-section --remove-producers-section \
+  --out-dir dist target/wasm32-unknown-unknown/wasm-release/boid_flocking_v2.wasm
+```
+
+(`--out-dir /dist` is what the Dockerfile uses, but that's a path in the
+build stage's own filesystem where root is a given; on a dev box use a
+relative path like `dist` instead, or `/dist` will need root to create.)
+
+The `RUSTFLAGS` is mandatory, not tuning: `getrandom` ends up in the
+dependency graph via Bevy's own `ahash` (through `winit`) and `uuid` (through
+`bevy_asset`) regardless of anything this crate does, and the build does not
+compile for `wasm32-unknown-unknown` without a backend selected. The
+`wasm-bindgen` CLI must match the `wasm-bindgen` crate version pinned in
+`Cargo.lock` exactly — the Dockerfile derives it from the lockfile for this
+reason; do the same by hand when building outside Docker.
+
+See [the design
+spec](docs/superpowers/specs/2026-09-13-wasm-docker-deploy-design.md) for the
+full nginx configuration, the Dockerfile's version-lockstep and
+caching-strategy reasoning, and the complete list of invariants this build
+depends on.
 
 ## Controls
 
@@ -88,9 +187,14 @@ that added this README) — if it ever looks stale, regenerate it from
 | `--seed <U64>` | *(none — clock-derived at startup)* | RNG seed. Same seed ⇒ same initial flock and steering dynamics (see "Determinism" below) |
 | `--vsync <BOOL>` | `true` | Cap the frame rate to the display refresh rate (`true`/`false`) |
 
-The seed actually used is printed to stdout on every run (`seed: …`), so a
-run without `--seed` can still be reproduced afterward — subject to the
-"Determinism" caveat below. `SimConfig::validate()` rejects a handful of
+The seed actually used is reported on every run — printed to stdout natively
+(`seed: …`) and logged to the browser console the same way on the web build,
+which has no stdout — so a run without `--seed`/`?seed=` can still be
+reproduced afterward — subject to the "Determinism" caveat below. An
+unparseable `?seed=` (e.g. `?seed=banana`) is treated the same as no `?seed=`
+at all: a warning names it, and a fresh seed is chosen rather than silently
+pinning the page to the same default seed on every reload.
+`SimConfig::validate()` rejects a handful of
 nonsensical combinations before the window opens — e.g. `--separation-radius`
 greater than `--perception-radius`, `--min-speed` greater than `--max-speed`,
 zero `--boids`, or a non-finite value — with a message on stderr and exit code
@@ -131,10 +235,10 @@ Two things in this repo's build setup are easy to misread as accidents:
 
 ## WebAssembly readiness
 
-There is no wasm build pipeline in this project — no `trunk`, no
-`wasm-bindgen` glue, no `index.html`. WASM is instead a constraint that shaped
-dependency choices and architecture up front, so that a later wasm target
-requires no rewrite of the simulation:
+The wasm build pipeline now exists — see "Web / Docker" above for how to
+build and run it. This section is the architectural background: WASM was a
+constraint that shaped dependency choices and architecture up front, so that
+the wasm target required no rewrite of the simulation when it was added:
 
 - **`2d`-only Bevy feature profile.** `default-features = false, features =
   ["2d"]` keeps `bevy_pbr`, `bevy_ui`, `bevy_text` and `bevy_audio` out of the
@@ -150,10 +254,10 @@ requires no rewrite of the simulation:
   `cfg(not(target_family = "wasm"))` because a browser has no `argv`, and
   `bevy/dynamic_linking` (behind the `dev` feature) does not exist on wasm.
 
-**What a future wasm build will still need:** `getrandom` cannot actually be
-kept out of a Bevy dependency graph. `ahash` (via `winit`) and `uuid` (via
-`bevy_asset`) both pull it in regardless of anything this crate does. So a
-`wasm32-unknown-unknown` build will need
+**What every wasm build needs:** `getrandom` cannot actually be kept out of a
+Bevy dependency graph. `ahash` (via `winit`) and `uuid` (via `bevy_asset`)
+both pull it in regardless of anything this crate does. So building for
+`wasm32-unknown-unknown` needs
 
 ```sh
 RUSTFLAGS='--cfg getrandom_backend="wasm_js"'
@@ -169,6 +273,10 @@ the full detail.
 
 - [Design spec](docs/superpowers/specs/2026-09-12-boids-flocking-design.md) —
   architecture, scheduling, the full CLI surface, and the invariants this
+  design depends on.
+- [Web/Docker design
+  spec](docs/superpowers/specs/2026-09-13-wasm-docker-deploy-design.md) — the
+  wasm build, the nginx configuration, the Dockerfile, and the invariants that
   design depends on.
 - [`docs/bevy-learnings.md`](docs/bevy-learnings.md) — a running log of
   verified Bevy 0.19 API facts and gotchas found while building this project.

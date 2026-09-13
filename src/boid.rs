@@ -38,8 +38,11 @@ pub struct Grid(pub SpatialGrid);
 
 /// Simulation extent, synced from the primary window each frame.
 ///
-/// A resource rather than a constant so window resizing works, and so a future
-/// wasm build can drive it from the canvas size with no other change.
+/// A resource rather than a constant so window resizing works. This already
+/// covers the web build too, with no wasm-specific code: `fit_canvas_to_parent`
+/// (`src/lib.rs`) keeps the window's reported size equal to the canvas, and
+/// `input::sync_world_bounds` syncs this resource from that size every frame
+/// regardless of target.
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct WorldBounds(pub Vec2);
 

@@ -20,11 +20,15 @@ pub mod config;
 pub mod debug;
 pub mod flocking;
 pub mod input;
+pub mod params;
 pub mod render;
 pub mod spatial;
 
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;
+
+#[cfg(target_family = "wasm")]
+pub mod web;
 
 use bevy::prelude::*;
 use rand::SeedableRng;
@@ -113,16 +117,48 @@ pub fn run(config: SimConfig) {
     } else {
         bevy::window::PresentMode::AutoNoVsync
     };
-    let resolution = bevy::window::WindowResolution::new(config.width as u32, config.height as u32);
+
+    #[cfg(not(target_family = "wasm"))]
+    let primary_window = Window {
+        title: "Boids".to_owned(),
+        resolution: bevy::window::WindowResolution::new(config.width as u32, config.height as u32),
+        present_mode,
+        ..default()
+    };
+
+    // On the web the viewport owns the size: `fit_canvas_to_parent` resizes
+    // the canvas *backing store* to its parent, so the render is crisp rather
+    // than a CSS-stretched buffer, and `WorldBounds` (which syncs from the
+    // window every frame) follows automatically.
+    //
+    // `prevent_default_event_handling` defaults to true, which swallows F5,
+    // Ctrl+R and F12 whenever the canvas has focus -- hostile on a full-tab
+    // page. Space still reaches the app; `overflow: hidden` means it has
+    // nothing to scroll.
+    //
+    // The same flag ALSO gates suppression of the `contextmenu` event, not
+    // just the reload/devtools keys Bevy's own doc comment describes --
+    // confirmed against
+    // winit-0.30.13/src/platform_impl/web/web_sys/canvas.rs:434-441, where
+    // `on_context_menu` checks the identical `prevent_default` cell. Turning
+    // this flag off therefore also re-enables the browser's native
+    // right-click menu, which is load-bearing here since right-drag is bound
+    // to repel. Do NOT flip this back to `true` to fix that --
+    // `web/index.html` compensates with its own `contextmenu` listener,
+    // keeping F5/Ctrl+R/F12 suppressed.
+    #[cfg(target_family = "wasm")]
+    let primary_window = Window {
+        title: "Boids".to_owned(),
+        canvas: Some("#boids".to_owned()),
+        fit_canvas_to_parent: true,
+        prevent_default_event_handling: false,
+        present_mode,
+        ..default()
+    };
 
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Boids".to_owned(),
-                resolution,
-                present_mode,
-                ..default()
-            }),
+            primary_window: Some(primary_window),
             ..default()
         }))
         .insert_resource(ClearColor(clear))

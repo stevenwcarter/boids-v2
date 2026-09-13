@@ -1,11 +1,11 @@
 //! Native command-line front end.
 //!
-//! Gated off wasm: a browser has no `argv`. A future wasm entry point builds
-//! the same [`SimConfig`] from `URLSearchParams`, and nothing else changes.
+//! Gated off wasm: a browser has no `argv`. `crate::web` builds the same
+//! [`SimConfig`] from `URLSearchParams` instead, via `crate::params`.
 
 use clap::Parser;
 
-use crate::config::{DEFAULT_SEED, SimConfig};
+use crate::config::{self, DEFAULT_SEED, SimConfig};
 
 /// A 2D boids flocking simulation.
 ///
@@ -86,7 +86,7 @@ pub struct Cli {
     pub palette_steps: usize,
 
     /// Background colour as RRGGBB hex; `#` and `0x` prefixes are accepted.
-    #[arg(long, default_value = "#0b0e14", value_parser = parse_hex_colour)]
+    #[arg(long, default_value = "#0b0e14", value_parser = config::parse_hex_colour)]
     pub background: u32,
 
     /// RNG seed. Same seed => same initial flock and steering dynamics; see
@@ -97,18 +97,6 @@ pub struct Cli {
     /// Cap the frame rate to the display refresh rate.
     #[arg(long, default_value_t = SimConfig::default().vsync, action = clap::ArgAction::Set)]
     pub vsync: bool,
-}
-
-fn parse_hex_colour(raw: &str) -> Result<u32, String> {
-    let cleaned = raw
-        .strip_prefix('#')
-        .or_else(|| raw.strip_prefix("0x"))
-        .or_else(|| raw.strip_prefix("0X"))
-        .unwrap_or(raw);
-    if cleaned.len() != 6 {
-        return Err(format!("expected 6 hex digits (RRGGBB), got `{raw}`"));
-    }
-    u32::from_str_radix(cleaned, 16).map_err(|_| format!("`{raw}` is not valid RRGGBB hex"))
 }
 
 /// Pick a seed when the user did not supply one.
@@ -244,31 +232,20 @@ mod tests {
 
     #[test]
     fn help_lists_every_tunable() {
+        // Derived from `Cli` itself rather than a hand-copied flag list, so
+        // an added field can't drift out of sync with its own `--help`
+        // entry -- see `params.rs`'s `every_cli_flag_name_is_accepted_as_a_parameter`
+        // for the same treatment on the web side.
         let help = Cli::command().render_long_help().to_string();
-        for flag in [
-            "--boids",
-            "--width",
-            "--height",
-            "--max-speed",
-            "--min-speed",
-            "--max-force",
-            "--perception-radius",
-            "--separation-radius",
-            "--separation-weight",
-            "--alignment-weight",
-            "--cohesion-weight",
-            "--edge-margin",
-            "--edge-turn-strength",
-            "--pointer-radius",
-            "--pointer-strength",
-            "--tick-hz",
-            "--boid-size",
-            "--palette-steps",
-            "--background",
-            "--seed",
-            "--vsync",
-        ] {
-            assert!(help.contains(flag), "help is missing {flag}");
+        for arg in Cli::command().get_arguments() {
+            let Some(long) = arg.get_long() else {
+                continue;
+            };
+            if long == "help" || long == "version" {
+                continue;
+            }
+            let flag = format!("--{long}");
+            assert!(help.contains(&flag), "help is missing {flag}");
         }
     }
 }

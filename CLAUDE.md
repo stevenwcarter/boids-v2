@@ -2,7 +2,8 @@
 
 A 2D boids flocking simulation built with Bevy 0.19.1. It's a library crate
 (`boid_flocking_v2`) plus a thin CLI binary, structured so the simulation
-logic can be tested headlessly and, eventually, compiled to WebAssembly.
+logic can be tested headlessly and, via the wasm/Docker build (see README's
+"Web / Docker"), compiled to WebAssembly and served as a browser page.
 
 ## Bevy feature profile — do not widen it casually
 
@@ -19,8 +20,11 @@ need one of these, that's a design conversation, not a one-line change.
 ## Invariants this design depends on
 
 Full detail and rationale:
-[`docs/superpowers/specs/2026-09-12-boids-flocking-design.md`](docs/superpowers/specs/2026-09-12-boids-flocking-design.md#invariants-this-design-depends-on).
-Condensed, including two discovered after the spec was written:
+[`docs/superpowers/specs/2026-09-12-boids-flocking-design.md`](docs/superpowers/specs/2026-09-12-boids-flocking-design.md#invariants-this-design-depends-on)
+(items 1-11) and
+[`docs/superpowers/specs/2026-09-13-wasm-docker-deploy-design.md`](docs/superpowers/specs/2026-09-13-wasm-docker-deploy-design.md#invariants-this-design-depends-on)
+(items 12-19).
+Condensed, including three discovered after a spec was written:
 
 1. `SpatialGrid` cell size ≥ perception radius (enforced by construction, pinned by a grid-vs-naive property test).
 2. The steering pass reads only `SpatialGrid`, never other entities' components — that's what permits `par_iter_mut`.
@@ -33,6 +37,14 @@ Condensed, including two discovered after the spec was written:
 9. **`integrate_positions` must be registered exactly once** against the production `App` (currently in `SimulationPlugin::build`, in `FrameSet::Integrate`). A duplicate registration double-integrates every boid's position per frame.
 10. **`SimulationPlugin` must stay free of anything needing `AssetPlugin` or `InputPlugin`** (i.e. no `render`/`input`/`debug` systems). That's what lets `tests/simulation.rs` pair it with bare `MinimalPlugins` and run headlessly; `run()` layers rendering, input and the debug overlay on top for the windowed app.
 11. **Pause is enforced through `Time<Virtual>`, not a `run_if` on `integrate_positions`.** `boid::sync_pause_state` mirrors `SimPaused` onto `Time<Virtual>` in `First` (before `TimeSystems`); `boid::apply_step_request` forces one fixed timestep of `Time<Virtual>` delta in `RunFixedMainLoopSystems::BeforeFixedMainLoop` for a single step. Do **not** "simplify" this to `.run_if(simulation_should_run)` directly on `integrate_positions` — `RunFixedMainLoop` (and `StepOnce`'s consumption inside it) always runs before `Update` in the same frame, so by the time such a condition was evaluated, a single-step request would already be cleared and nothing would move. See `docs/bevy-learnings.md`'s "`run_if` on a system in `Update` cannot gate pause consistently with a `FixedUpdate` step request" entry for the full diagnosis.
+12. `RUSTFLAGS=--cfg getrandom_backend="wasm_js"` is mandatory for any wasm build; it is Bevy's transitive `getrandom`, not ours.
+13. The wasm-bindgen CLI version is derived from `Cargo.lock` and must never be hard-coded — the CLI and the crate must match exactly.
+14. `[lib] crate-type` must keep `rlib` alongside `cdylib`, or the binary target and the entire test suite stop linking.
+15. The canvas's parent must not size itself from its children, or `fit_canvas_to_parent` grows it on every resize.
+16. `index.html` ships plain **and** gzipped; the wasm and js ship **gzip-only**, served via `gzip_static always` + `gunzip on`. Do not add `try_files` back to that location — it stats the plain `$uri` before the static handler can substitute `$uri.gz`, which makes gz-only assets 404 unconditionally.
+17. Overlays stay HTML, never `bevy_ui`, or `bevy_text` and the default font return to the bundle.
+18. `width` and `height` are inert on the web.
+19. **`cargo clippy --all-targets` on the host does not compile `#[cfg(target_family = "wasm")]` code at all**, so `src/web.rs` is invisible to the lint gate — a real `collapsible_if` in it passed the host gate and was only caught by running clippy against the wasm target (see `## Commands` for the invocation). Run both; neither alone covers the whole crate.
 
 ## Randomness
 
@@ -57,9 +69,26 @@ cargo fmt --all --check
 cargo run --features dev
 ```
 
+**Also run clippy against the wasm target.** The host invocation above never
+compiles `src/web.rs` (it's `#[cfg(target_family = "wasm")]`), so it cannot
+lint it — this is how a real `collapsible_if` in `src/web.rs` once passed a
+clean host gate. Neither invocation alone covers the whole crate:
+
+```sh
+RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+  cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
+```
+
 **Run `cargo fmt --all` before committing.** There is no pre-commit hook in
 this repo — hand-formatting has already caused one commit to fail the fmt
 gate. Don't assume a hook will catch it.
+
+**After touching the Dockerfile, `web/`, or anything in the invariants list
+above, run `scripts/verify-image.sh`.** There is no CI here, so it's the only
+thing that actually builds the image, starts it, and checks the gzip-only
+assets, `gzip_static`/`gunzip`/`gzip_vary`, the `try_files` regression (item
+16), and the decompressed byte count against what's really shipped — the
+`cargo` commands above never touch any of that.
 
 ## Bevy learnings
 
