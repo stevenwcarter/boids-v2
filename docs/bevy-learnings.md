@@ -535,3 +535,71 @@ and `Time<Virtual>` entirely, as `flocking.rs`'s own unit tests do) is
 unaffected by any of this and still needs its own `run_if` on the `SimSet`
 chain — the two mechanisms are complementary, not redundant, because they
 protect two different call paths into the same schedule.
+
+## `js-sys` 0.3.105's `Array`/`Iterator` are generic now, not the old fixed types
+
+Pinned via `Cargo.lock` (already present through `web-sys`/`winit`/`bevy_asset`,
+verified with `grep -A2 '^name = "js-sys"' Cargo.lock`): `js-sys 0.3.105`,
+`web-sys 0.3.105`, `wasm-bindgen 0.2.128`, `console_error_panic_hook 0.1.7`.
+Declaring `js-sys` directly in `Cargo.toml` (needed because `src/web.rs` calls
+`.next()` on the `js_sys::Iterator` that `UrlSearchParams::entries()` returns)
+cannot introduce a second copy — it resolves to the one already in the lockfile.
+
+Reading `$R/js-sys-0.3.105/src/lib.rs` directly (training-data recall of
+js-sys's API is for an older, simpler shape and is wrong here): `Array` and
+`Iterator` are now generic — `pub type Array<T = JsValue>` (line 534) and
+`pub type Iterator<T = JsValue>` (line 5369) — so `js_sys::Array` /
+`js_sys::Iterator` used bare are `Array<JsValue>` / `Iterator<JsValue>` via
+the default type parameter, not distinct non-generic types as in older js-sys.
+Behind the *default* (non-`js_sys_unstable_apis`) cfg, which this project
+never sets, the signatures that matter for query-string parsing are:
+
+- `UrlSearchParams::entries(&self) -> js_sys::Iterator` (`$R/web-sys-0.3.105/src/features/gen_UrlSearchParams.rs:113`)
+- `Iterator::next<T: FromWasmAbi>(&self) -> Result<IteratorNext<T>, JsValue>` (`$R/js-sys-0.3.105/src/lib.rs:5376`) — takes `&self`, so the local binding does not need `mut`
+- `IteratorNext::done<T>(&self) -> bool` / `IteratorNext::value<T>(&self) -> T` (`$R/js-sys-0.3.105/src/lib.rs:5679,5684`)
+- `Array::from(val: &JsValue) -> Array` (`$R/js-sys-0.3.105/src/lib.rs:649`, under `#[cfg(not(js_sys_unstable_apis))]`)
+- `Array::get<T>(&self, index: u32) -> T` (`$R/js-sys-0.3.105/src/lib.rs:599`, same cfg) — returns the element directly, not `Option<T>`; `JsValue::as_string(&self) -> Option<String>` (`$R/wasm-bindgen-0.2.128/src/lib.rs:377`) is what turns a missing/non-string element into `None`
+
+## `Window`'s web-only fields, verified against `bevy_window-0.19.1/src/window.rs`
+
+- `canvas: Option<String>` (line 251) — a CSS selector for an existing
+  `<canvas>` element; `None` on native, has no effect there.
+- `fit_canvas_to_parent: bool` (line 259, defaults to `false`, line ~501) —
+  resizes the canvas *backing store* to match its parent every frame. The
+  struct's own doc comment warns this becomes a feedback loop (the canvas
+  keeps growing) if the parent sizes itself from its children.
+- `prevent_default_event_handling: bool` (line 266) — **defaults to `true`**
+  (confirmed in `impl Default for Window`, same file), which stops F5,
+  Ctrl+R, F12, etc. from reaching the browser while the canvas has focus.
+  `src/lib.rs`'s wasm branch of `run()` sets this `false`: a full-tab page
+  stealing the reload key is hostile, and `overflow: hidden` on the page
+  means there is nothing for Space to scroll anyway.
+
+## Native `cargo clippy` cannot see code gated on `target_family = "wasm"`
+
+`src/web.rs` is declared `#[cfg(target_family = "wasm")] pub mod web;` in
+`lib.rs`, so a plain `cargo clippy --all-targets -- -D warnings` on the host
+target compiles it out entirely and reports success without ever having
+linted a single line of it. The lint only fires once clippy itself targets
+wasm:
+
+```
+$ RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+    cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
+error: this `if` statement can be collapsed
+  --> src/web.rs:59:9
+   |
+59 | /         if pair.length() == 2 {
+60 | |             if let (Some(key), Some(value)) = (pair.get(0).as_string(), pair.get(1).as_string()) {
+61 | |                 pairs.push((key, value));
+62 | |             }
+63 | |         }
+   | |_________^
+   = note: `-D clippy::collapsible-if` implied by `-D warnings`
+```
+
+Fixed with a `let`-chain (stable on edition 2024):
+`if pair.length() == 2 && let (Some(key), Some(value)) = (...) { ... }`.
+Lesson: any platform-gated module needs its own
+`cargo clippy --target <that platform> --all-targets -- -D warnings` pass —
+the host-target invocation is not a superset and will not catch it.

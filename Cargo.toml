@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 description = "A 2D boids flocking simulation built with Bevy"
 
+# cdylib is what wasm-bindgen post-processes. rlib is what keeps the binary
+# target and the whole test suite linking -- dropping it breaks `cargo test`.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [features]
 default = []
 # Opt-in fast inner loop: `cargo run --features dev`.
@@ -26,6 +31,24 @@ rand_chacha = "0.10"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 clap = { version = "4", features = ["derive"] }
 
+# The browser build. wasm-bindgen/js-sys/web-sys are pinned to the versions
+# Bevy already puts in Cargo.lock (via winit and bevy_asset's uuid), so
+# declaring them directly cannot introduce a second copy. js-sys is added
+# explicitly (rather than only riding along as web-sys's dependency) because
+# `UrlSearchParams::entries()` returns a `js_sys::Iterator` that `web.rs`
+# calls `.next()` on directly.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2.128"
+js-sys = "0.3"
+console_error_panic_hook = "0.1.7"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Location",
+    "UrlSearchParams",
+    "Performance",
+    "console",
+] }
+
 [profile.dev]
 opt-level = 1
 
@@ -38,3 +61,14 @@ opt-level = 3
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# Browser bundle. Measured on a comparable Bevy app: fat LTO only pays off
+# once the name section is stripped by wasm-bindgen (that section is ~2/3 of
+# the raw binary), which is why this profile pairs with
+# --remove-name-section in the Dockerfile.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
