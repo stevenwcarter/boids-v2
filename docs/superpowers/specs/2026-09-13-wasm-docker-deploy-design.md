@@ -39,7 +39,11 @@ rewriting anything; this document is that plan being cashed in.
    `?boids=200`.
 6. A malformed parameter (`?boids=banana`) still produces a running page, with
    a console warning naming the offending parameter.
-7. The final image is under 30 MB uncompressed.
+7. The final image is under 30 MB uncompressed, measured as
+   `docker export <container> | wc -c` — not `docker image inspect
+   --format '{{.Size}}'`, which reports storage-driver-dependent (often
+   compressed) bytes and understates real content size on installs using the
+   containerd snapshotter.
 8. `cargo test` still passes and `cargo clippy --all-targets -- -D warnings`
    and `cargo fmt --all --check` are still clean on the host build.
 9. Resizing the browser window resizes the simulation world; boids continue to
@@ -396,7 +400,11 @@ verified by building the image and loading the page.
 Scripted and run by the implementer, with real output recorded:
 
 1. `docker build` succeeds from a clean context.
-2. Final image size under 30 MB (`docker image inspect`).
+2. Final image size under 30 MB, measured via `docker export <container> |
+   wc -c` (uncompressed content), not `docker image inspect
+   --format '{{.Size}}'`, which is storage-driver dependent — on installs
+   using the containerd snapshotter it reports compressed layer bytes and
+   understates real content size.
 3. `curl -sI localhost:8080/` → 200, `Content-Type: text/html`.
 4. `curl -sI -H 'Accept-Encoding: gzip' .../<wasm>` → `Content-Encoding: gzip`,
    `Content-Type: application/wasm`.
@@ -437,9 +445,13 @@ Additions to the list in the 2026-09-12 spec.
 4. **The canvas's parent must not size itself from its children.** Bevy warns
    that this makes `fit_canvas_to_parent` grow the canvas every resize.
    `position: fixed; inset: 0` is what prevents it.
-5. **Both the plain and the `.gz` file must be shipped for every compressed
-   asset.** `gzip_static on` falls back to the original for clients that do not
-   send `Accept-Encoding: gzip`; without it they get a 404.
+5. **`index.html` ships both plain and `.gz`; the wasm and js ship `.gz`
+   only.** `index.html` is tiny (2 KB, nil saving) and nginx's `index
+   index.html;` internal redirect expects the plain file to exist, so it
+   keeps both. The wasm and js are gzip-only — `gzip_static always` serves
+   the `.gz` unconditionally and `gunzip on` decompresses on the fly for the
+   rare client that cannot accept gzip — because shipping raw originals for
+   assets that large would nearly double the image size for no benefit.
 6. **The overlays stay HTML, not `bevy_ui`.** Adding `bevy_ui` would pull
    `bevy_text` and the default font back into the bundle, undoing the feature
    trimming the 2026-09-12 design paid for.

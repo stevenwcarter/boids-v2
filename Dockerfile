@@ -26,8 +26,13 @@ WORKDIR /src
 # The tarball's hash cannot be pinned here (the version floats with the lock),
 # so verification uses the release's own published .sha256sum. Download and
 # verify BEFORE extracting — never pipe an unverified tarball into tar.
+#
+# The release asset is hardcoded to x86_64-unknown-linux-musl. Building this
+# image on/for arm64 will need a TARGETARCH branch here to pick the matching
+# wasm-bindgen release asset.
 COPY Cargo.lock ./
 RUN WB="$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep '^version' | head -1 | cut -d'"' -f2)" \
+ && [ -n "$WB" ] || { echo "could not read wasm-bindgen version from Cargo.lock" >&2; exit 1; } \
  && echo "wasm-bindgen crate version from Cargo.lock: ${WB}" \
  && URL="https://github.com/rustwasm/wasm-bindgen/releases/download/${WB}/wasm-bindgen-${WB}-x86_64-unknown-linux-musl.tar.gz" \
  && curl -fsSL -o /tmp/wb.tar.gz "${URL}" \
@@ -50,20 +55,25 @@ RUN --mount=type=cache,id=boids-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=boids-target,target=/src/target \
     RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
     cargo build --lib --profile wasm-release --target wasm32-unknown-unknown \
- && wasm-bindgen --target web \
+ && wasm-bindgen --target web --no-typescript \
       --remove-name-section --remove-producers-section \
       --out-dir /dist \
       target/wasm32-unknown-unknown/wasm-release/boid_flocking_v2.wasm
 
-# Pre-compress once here rather than per request in nginx. -k keeps the
-# originals, which gzip_static needs as the fallback for clients that do not
-# send Accept-Encoding: gzip.
+# Pre-compress once here rather than per request in nginx. The wasm and js
+# are gzip-only (no -k): nginx serves them via `gzip_static always` +
+# `gunzip on`, decompressing on the fly for the rare client that cannot
+# accept gzip, so shipping the raw originals for those two would just double
+# the image size for no benefit. index.html is tiny (2 KB) and nginx's
+# `index index.html;` internal redirect expects the plain file to exist, so
+# it keeps both.
 RUN cp web/index.html /dist/ \
- && gzip -9 -k /dist/boid_flocking_v2_bg.wasm /dist/boid_flocking_v2.js /dist/index.html \
+ && gzip -9 -k /dist/index.html \
+ && gzip -9 /dist/boid_flocking_v2_bg.wasm /dist/boid_flocking_v2.js \
  && ls -lh /dist
 
 
-FROM nginx:alpine-slim
+FROM nginx:1.31-alpine-slim
 
 COPY --from=build /dist /usr/share/nginx/html
 COPY web/default.conf /etc/nginx/conf.d/default.conf
