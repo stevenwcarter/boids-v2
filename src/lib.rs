@@ -20,6 +20,7 @@ pub mod config;
 pub mod debug;
 pub mod flocking;
 pub mod input;
+pub mod params;
 pub mod render;
 pub mod spatial;
 
