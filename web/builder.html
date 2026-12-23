@@ -5,8 +5,315 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Boids · link builder</title>
 <link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: dark;
+    accent-color: #cbd5e1;
+  }
+
+  html {
+    /* Keeps a control reached by keyboard from landing behind the link bar. */
+    scroll-padding-bottom: 9rem;
+  }
+
+  body {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    margin: 0;
+    background: #0b0e14;
+    color: #8b98ad;
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .wrap {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 860px;
+    margin: 0 auto;
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 24px;
+    padding-bottom: 20px;
+  }
+
+  h1 {
+    margin: 0;
+    color: #cbd5e1;
+    font-size: 18px;
+    font-weight: 600;
+  }
+
+  main {
+    flex: 1;
+    padding-bottom: 8px;
+  }
+
+  fieldset {
+    min-width: 0;
+    margin: 0 0 20px;
+    padding: 4px 16px 8px;
+    border: 1px solid #1e2733;
+    border-radius: 4px;
+  }
+
+  legend {
+    padding: 0 8px;
+    margin-left: -8px;
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  /* label | slider | number box. Rows without a slider leave the middle
+     column empty, except the seed, whose control spans both. */
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 20rem) minmax(0, 1fr) 6.5rem;
+    align-items: center;
+    column-gap: 20px;
+    row-gap: 6px;
+    padding: 8px 0;
+  }
+
+  .row + .row {
+    border-top: 1px solid #1e2733;
+  }
+
+  .row .value {
+    grid-column: 3;
+  }
+
+  .row.seed .value {
+    grid-column: 2 / -1;
+    display: flex;
+    gap: 8px;
+  }
+
+  .row label {
+    display: block;
+    width: fit-content;
+  }
+
+  .row .hint {
+    font-size: 12px;
+    opacity: 0.8;
+  }
+
+  /* The dot's space is always reserved, so marking a row never moves it. */
+  .row label::after {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 8px;
+    border-radius: 50%;
+    vertical-align: middle;
+  }
+
+  .row.changed label {
+    color: #cbd5e1;
+    font-weight: 600;
+  }
+
+  .row.changed label::after {
+    background: #cbd5e1;
+  }
+
+  input[type='number'], input[type='text'], button, .button {
+    box-sizing: border-box;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid #1e2733;
+    border-radius: 4px;
+    background: transparent;
+    /* Firefox outlines off-step numbers in red, but those are allowed here. */
+    box-shadow: none;
+    color: #cbd5e1;
+    font: inherit;
+  }
+
+  input[type='number'] {
+    width: 100%;
+  }
+
+  input[type='text'] {
+    flex: 1;
+    min-width: 0;
+  }
+
+  input::placeholder {
+    color: #8b98ad;
+    opacity: 1;
+  }
+
+  input[type='color'] {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: 34px;
+    padding: 4px;
+    border: 1px solid #1e2733;
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  input[type='checkbox'] {
+    display: block;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    cursor: pointer;
+  }
+
+  /* The track is a gradient on the input itself, filled up to --fill. */
+  input[type='range'] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 100%;
+    height: 20px;
+    margin: 0;
+    border-radius: 4px;
+    background: linear-gradient(to right, #8b98ad var(--fill, 0%), #1e2733 var(--fill, 0%))
+      center / 100% 4px no-repeat;
+    cursor: pointer;
+  }
+
+  input[type='range']::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 16px;
+    height: 16px;
+    border: 0;
+    border-radius: 50%;
+    background: #cbd5e1;
+  }
+
+  input[type='range']::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border: 0;
+    border-radius: 50%;
+    background: #cbd5e1;
+  }
+
+  input[type='range']::-moz-range-track {
+    background: transparent;
+  }
+
+  button, .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 14px;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  button:hover, input[type='number']:hover, input[type='text']:hover,
+  input[type='color']:hover {
+    border-color: #8b98ad;
+  }
+
+  .button.primary {
+    gap: 8px;
+    border-color: #cbd5e1;
+    background: #cbd5e1;
+    color: #0b0e14;
+    font-weight: 600;
+  }
+
+  .button.primary:hover {
+    border-color: #8b98ad;
+    background: #8b98ad;
+  }
+
+  :focus-visible {
+    outline: 2px solid #cbd5e1;
+    outline-offset: 2px;
+  }
+
+  footer {
+    position: sticky;
+    bottom: 0;
+    border-top: 1px solid #1e2733;
+    background: #0b0e14;
+  }
+
+  footer .wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  /* Wide enough for "Copy failed", so the bar holds still as the text swaps. */
+  #copy {
+    min-width: 8.5rem;
+  }
+
+  a {
+    color: #cbd5e1;
+  }
+
+  @media (max-width: 640px) {
+    .row {
+      grid-template-columns: minmax(0, 1fr) 6.5rem;
+    }
+
+    .row.int .text, .row.float .text, .row.seed .text {
+      grid-column: 1 / -1;
+    }
+
+    .row .value {
+      grid-column: 2;
+    }
+
+    .row.seed .value {
+      grid-column: 1 / -1;
+    }
+
+    #link {
+      flex-basis: 100%;
+    }
+
+    #copy, #open {
+      flex: 1;
+    }
+  }
+</style>
+<noscript><style>#reset, footer { display: none; }</style></noscript>
 </head>
 <body>
+<header class="wrap">
+  <h1>Boids · link builder</h1>
+  <button type="button" id="reset">Reset to defaults</button>
+</header>
+
+<main class="wrap">
+  <noscript><p>The link builder needs JavaScript. <a href="./">Open the simulation</a> without it.</p></noscript>
+  <div id="groups"></div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <input type="text" id="link" readonly autocomplete="off" aria-label="Simulation link">
+    <button type="button" id="copy" aria-live="polite">Copy</button>
+    <a class="button primary" id="open" href="./" target="_blank" rel="noopener">Open simulation <span aria-hidden="true">↗</span></a>
+  </div>
+</footer>
+
 <!-- One row per query parameter. tests/builder_page.rs checks the keys and
      defaults against SimConfig and the CLI flags. -->
 <script type="text/plain" id="param-table">
@@ -30,6 +337,330 @@ background | colour | 0b0e14 | | | | | | Look | Background | Background colour
 tick-hz | float | 60 | 10 | 240 | 5 | 1 | | Advanced | Tick rate | Fixed simulation rate in Hertz
 vsync | bool | true | | | | | | Advanced | VSync | Cap the frame rate to the display refresh rate
 seed | seed | | | | | | | Advanced | Seed | Same seed gives the same initial flock
+</script>
+
+<!-- Everything that needs no DOM. tests/builder_logic.test.mjs extracts this
+     block and runs it under Node, so it must not touch document or window. -->
+<script id="builder-logic">
+const BuilderLogic = (() => {
+  'use strict';
+
+  // Each pair must satisfy low <= high, or the sim rejects the whole query.
+  const PAIRS = [
+    { low: 'separation-radius', high: 'perception-radius' },
+    { low: 'min-speed', high: 'max-speed' },
+  ];
+
+  // The sim reads int rows as usize, which is 32 bits on wasm.
+  const MAX_INT = 2 ** 32 - 1;
+
+  const isNumeric = (row) => row.kind === 'int' || row.kind === 'float';
+
+  function parseTable(text) {
+    const number = (field) => (field === '' ? null : Number(field));
+    return text
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .slice(1) // header
+      .map((line) => {
+        const [key, kind, def, min, max, step, floor, ceil, group, label, hint] =
+          line.split('|').map((field) => field.trim());
+        return {
+          key,
+          kind,
+          def,
+          min: number(min),
+          max: number(max),
+          step: number(step),
+          floor: number(floor),
+          ceil: number(ceil),
+          group,
+          label,
+          hint,
+        };
+      });
+  }
+
+  function defaults(rows) {
+    return Object.fromEntries(rows.map((row) => [row.key, row.def]));
+  }
+
+  function normaliseNumber(row, raw) {
+    if (raw.trim() === '') return null;
+    const value = Number(raw);
+    // The sim stores floats as f32, where a large finite double is infinite.
+    if (!Number.isFinite(Math.fround(value))) return null;
+    if (row.kind === 'int' && !(Number.isInteger(value) && value <= MAX_INT)) return null;
+    if (row.floor !== null && value < row.floor) return null;
+    if (row.ceil !== null && value > row.ceil) return null;
+    return String(value);
+  }
+
+  // The form `raw` takes in a URL, or null if the row does not accept it.
+  function normalise(row, raw) {
+    switch (row.kind) {
+      case 'int':
+      case 'float':
+        return normaliseNumber(row, raw);
+      case 'colour':
+        return /^#?[0-9a-f]{6}$/i.test(raw) ? raw.replace('#', '').toLowerCase() : null;
+      case 'bool':
+        return raw === 'true' || raw === 'false' ? raw : null;
+      case 'seed':
+        // Stays a string: a u64 seed does not survive a trip through Number.
+        return /^(\d{1,19})?$/.test(raw) ? raw : null;
+      default:
+        return null;
+    }
+  }
+
+  // Restores low <= high in each pair by moving the row not being touched.
+  function couple(state, touchedKey) {
+    const next = { ...state };
+    for (const { low, high } of PAIRS) {
+      if (Number(next[low]) <= Number(next[high])) continue;
+      if (touchedKey === low) next[high] = next[low];
+      else next[low] = next[high];
+    }
+    return next;
+  }
+
+  function fromQuery(rows, search) {
+    const params = new URLSearchParams(search);
+    const state = defaults(rows);
+    for (const row of rows) {
+      for (const raw of params.getAll(row.key)) {
+        const value = normalise(row, raw);
+        if (value !== null) state[row.key] = value;
+      }
+    }
+    return couple(state, null);
+  }
+
+  function toQuery(rows, state) {
+    const params = new URLSearchParams();
+    for (const row of rows) {
+      const canonical = isNumeric(row) ? (value) => String(Number(value)) : (value) => value;
+      const value = canonical(state[row.key]);
+      if (value !== canonical(row.def)) params.append(row.key, value);
+    }
+    return params.toString();
+  }
+
+  function simUrl(pageHref, rows, state) {
+    const url = new URL('./', pageHref);
+    url.search = toQuery(rows, state);
+    return url.href;
+  }
+
+  return { parseTable, defaults, normalise, couple, fromQuery, toQuery, simUrl };
+})();
+</script>
+
+<script id="builder-dom">
+(() => {
+  'use strict';
+
+  const { parseTable, defaults, normalise, couple, fromQuery, toQuery, simUrl } = BuilderLogic;
+  const byId = (id) => document.getElementById(id);
+
+  const link = byId('link');
+  const copy = byId('copy');
+  const open = byId('open');
+
+  const rows = parseTable(byId('param-table').textContent);
+  let state = fromQuery(rows, location.search);
+
+  // The edit in progress: the row, and the state from before it began. Each
+  // intermediate value is coupled against that state, so typing "60" into
+  // perception radius does not leave separation radius stuck at the "6".
+  let edit = null;
+
+  function element(tag, properties = {}, attributes = {}) {
+    const node = Object.assign(document.createElement(tag), properties);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    return node;
+  }
+
+  function input(row, type, role, attributes = {}) {
+    return element('input', { type }, {
+      'data-key': row.key,
+      'data-role': role,
+      'aria-labelledby': `label-${row.key}`,
+      'aria-describedby': `hint-${row.key}`,
+      // Stops the browser restoring old values over the ones rendered here.
+      autocomplete: 'off',
+      ...attributes,
+    });
+  }
+
+  // Applies `raw` to the row if it is valid; otherwise the state stands.
+  function apply(row, raw, typingIn = null) {
+    const value = normalise(row, raw);
+    if (value === null) return;
+    if (edit?.key !== row.key) edit = { key: row.key, before: state };
+    state = couple({ ...edit.before, [row.key]: value }, row.key);
+    render(typingIn);
+  }
+
+  // Ends an edit. Rendering every control is also what reverts a box that was
+  // left holding something invalid.
+  function commit() {
+    edit = null;
+    render();
+  }
+
+  function button(row, role, text, name, onClick) {
+    const node = element('button', { type: 'button', textContent: text }, {
+      'data-key': row.key,
+      'data-role': role,
+      'aria-label': name,
+    });
+    node.addEventListener('click', onClick);
+    return node;
+  }
+
+  function randomSeed() {
+    const [high, low] = crypto.getRandomValues(new Uint32Array(2));
+    // 21 high bits and 32 low bits: 53 in all, so the sum is exact.
+    return String((high >>> 11) * 2 ** 32 + low);
+  }
+
+  // Builds one row. The returned `show` puts the current state into its
+  // controls, leaving alone the box being typed in.
+  function buildRow(row) {
+    const node = element('div', { className: `row ${row.kind}` });
+    const text = element('div', { className: 'text' });
+    text.append(
+      element('label', {
+        id: `label-${row.key}`,
+        htmlFor: `value-${row.key}`,
+        textContent: row.label,
+      }),
+      element('div', { id: `hint-${row.key}`, className: 'hint', textContent: row.hint }),
+    );
+    const cell = element('div', { className: 'value' });
+    const id = `value-${row.key}`;
+    let box;
+    let show;
+
+    if (row.kind === 'colour') {
+      box = input(row, 'color', 'value', { id });
+      box.addEventListener('input', () => apply(row, box.value));
+      show = () => { box.value = `#${state[row.key]}`; };
+    } else if (row.kind === 'bool') {
+      box = input(row, 'checkbox', 'value', { id });
+      box.addEventListener('input', () => apply(row, String(box.checked)));
+      show = () => { box.checked = state[row.key] === 'true'; };
+    } else if (row.kind === 'seed') {
+      box = input(row, 'text', 'value', {
+        id,
+        inputmode: 'numeric',
+        placeholder: 'random each load',
+      });
+      box.addEventListener('input', () => apply(row, box.value, box));
+      show = (typingIn) => { if (box !== typingIn) box.value = state[row.key]; };
+    } else {
+      const slider = input(row, 'range', 'slider', {
+        min: row.min,
+        max: row.max,
+        step: row.step,
+      });
+      slider.addEventListener('input', () => apply(row, slider.value));
+      slider.addEventListener('change', commit);
+      // No min or max: normalise() enforces the limits, and a min would shift
+      // the values the spinner arrows step through.
+      box = input(row, 'number', 'value', { id, step: row.kind === 'int' ? 1 : row.step });
+      box.addEventListener('input', () => apply(row, box.value, box));
+      show = (typingIn) => {
+        slider.value = state[row.key];
+        const fill = (slider.value - row.min) / (row.max - row.min);
+        slider.style.setProperty('--fill', `${fill * 100}%`);
+        if (box !== typingIn) box.value = state[row.key];
+      };
+      node.append(slider);
+    }
+
+    box.addEventListener('change', commit);
+    cell.append(box);
+    if (row.kind === 'seed') {
+      const set = (value) => {
+        apply(row, value);
+        commit();
+      };
+      cell.append(
+        button(row, 'dice', 'Roll', 'Roll a random seed', () => set(randomSeed())),
+        button(row, 'clear', 'Clear', 'Clear the seed', () => set('')),
+      );
+    }
+    node.prepend(text);
+    node.append(cell);
+
+    return {
+      node,
+      show(typingIn) {
+        show(typingIn);
+        node.classList.toggle('changed', toQuery([row], state) !== '');
+      },
+    };
+  }
+
+  const views = rows.map((row) => ({ group: row.group, ...buildRow(row) }));
+
+  function render(typingIn = null) {
+    for (const view of views) view.show(typingIn);
+    const url = simUrl(location.href, rows, state);
+    link.value = url;
+    open.href = url;
+  }
+
+  for (const group of new Set(rows.map((row) => row.group))) {
+    const fieldset = element('fieldset');
+    fieldset.append(
+      element('legend', { textContent: group }),
+      ...views.filter((view) => view.group === group).map((view) => view.node),
+    );
+    byId('groups').append(fieldset);
+  }
+
+  byId('reset').addEventListener('click', () => {
+    state = defaults(rows);
+    commit();
+  });
+
+  link.addEventListener('focus', () => link.select());
+  // The click that focuses the field can drop that selection again; a
+  // deliberate partial selection is left alone.
+  link.addEventListener('click', () => {
+    if (link.selectionStart === link.selectionEnd) link.select();
+  });
+
+  function copyBySelection() {
+    link.focus();
+    link.select();
+    const copied = document.execCommand('copy');
+    // On failure the link stays selected, ready to be copied by hand.
+    if (copied) copy.focus();
+    return copied;
+  }
+
+  let copyTimer;
+  copy.addEventListener('click', async () => {
+    let copied = true;
+    try {
+      // navigator.clipboard is undefined on plain http, which also lands in
+      // the fallback.
+      await navigator.clipboard.writeText(link.value);
+    } catch {
+      copied = copyBySelection();
+    }
+    copy.textContent = copied ? 'Copied' : 'Copy failed';
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+  });
+
+  render();
+})();
 </script>
 </body>
 </html>
