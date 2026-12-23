@@ -36,8 +36,8 @@ chosen values, and shows a copyable link for sharing.
 
 - No Rust, wasm or `bevy_ui` involvement in the page (invariant 17: overlays
   and pages stay HTML). The wasm bundle must be byte-for-byte unaffected.
-- No new runtime or dev dependency, no JS toolchain, no build step for the
-  page. It is one hand-written file with inline CSS and JS, like `index.html`.
+- No new runtime or dev dependency, no JS toolchain (no `package.json`, no
+  bundler), no build step for the page. It is one hand-written file with inline CSS and JS, like `index.html`.
 - No change to `web/default.conf`. In particular `try_files` stays out
   (invariant 16).
 - The sim's `/` URL and existing shared links keep working unchanged.
@@ -89,6 +89,7 @@ The user handed over the how; approach 1 is Claude's call.
 | `web/builder.html` | New. The whole page: markup, inline CSS, inline JS, parameter table. |
 | `web/index.html` | Add the persistent "tune" link and the two lines of script that give it the current query string. |
 | `tests/builder_page.rs` | New. Host-only integration test guarding the parameter table. |
+| `tests/builder_logic.test.mjs` | New. Dependency-free Node tests for the page's DOM-free logic. |
 | `Dockerfile` | Copy and gzip `builder.html` alongside `index.html` (plain **and** `.gz`). |
 | `scripts/verify-image.sh` | Assert `/builder.html` is served and ships in both forms. |
 | `README.md`, `CLAUDE.md` | Document the page; extend invariant 16's "ships plain and gzipped" to `builder.html`. |
@@ -280,14 +281,23 @@ asserts:
 5. `kind` is one of the five known kinds, and no row has a blank `label`.
 6. `web/index.html` contains a link to `builder.html`.
 
-**In a browser.** The page's JS has no automated test (the repo has no JS
-toolchain and this design does not add one). Before the branch is finished,
-the page is served statically from `web/` and checked by hand in Chrome:
-defaults give a bare link; changing values adds only those keys; both
-couplings hold in both directions; out-of-range and non-integer typing
-reverts; seed dice/clear; colour; vsync; copy; reset; pre-fill from a query
-string including an invalid value and an unknown key; narrow-width layout; no
-console errors. The tune link is checked for carrying the query string across.
+**`tests/builder_logic.test.mjs`** (Node's built-in `node:test`, zero
+dependencies, run with `node --test tests/builder_logic.test.mjs`). The page keeps all of its
+DOM-free logic in one block, `<script id="builder-logic">`, which defines a
+single global `BuilderLogic`. The test file reads `web/builder.html`, extracts
+that block and the `param-table` block, evaluates the logic, and tests it
+against the real table: value validation per kind, both couplings in both
+directions, link building (only changed keys, table order, formats), and
+pre-fill (invalid values, unknown keys, an inverted coupled pair). This is
+not a JS toolchain: no `package.json`, no bundler, nothing shipped. `cargo
+test` does not run it; CLAUDE.md's command list gains the one line.
+
+**In a browser.** The DOM wiring is not covered by the Node tests. Before the
+branch is finished, the page is served statically from `web/` and checked by
+hand in Chrome: sliders and number boxes mirror each other; typing an invalid
+value reverts; seed dice/clear; colour; vsync; copy; reset; the changed-row
+marker; pre-fill from a query string; narrow-width layout; no console errors.
+The tune link is checked for carrying the query string across.
 
 **Image.** `scripts/verify-image.sh` is run after the Dockerfile change, per
 CLAUDE.md.
