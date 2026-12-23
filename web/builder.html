@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Boids · link builder</title>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<!-- One row per query parameter. tests/builder_page.rs checks the keys and
+     defaults against SimConfig and the CLI flags. -->
+<script type="text/plain" id="param-table">
+key | kind | default | min | max | step | floor | ceil | group | label | hint
+boids | int | 1500 | 100 | 10000 | 100 | 1 | | Flock | Boids | Number of boids to simulate
+perception-radius | float | 45 | 10 | 150 | 1 | 1 | | Flock | Perception radius | Neighbours within this distance influence a boid
+separation-radius | float | 40 | 0 | 150 | 1 | 0 | | Flock | Separation radius | Neighbours within this distance are actively avoided
+separation-weight | float | 2 | 0 | 5 | 0.1 | | | Flock | Separation weight | Weight of the separation rule
+alignment-weight | float | 1 | 0 | 5 | 0.1 | | | Flock | Alignment weight | Weight of the alignment rule
+cohesion-weight | float | 0.6 | 0 | 5 | 0.1 | | | Flock | Cohesion weight | Weight of the cohesion rule
+max-speed | float | 220 | 50 | 600 | 10 | 0 | | Motion | Max speed | Maximum speed, world units per second
+min-speed | float | 80 | 0 | 600 | 10 | 0 | | Motion | Min speed | Minimum speed, world units per second. Boids never stop
+max-force | float | 400 | 50 | 2000 | 50 | 0 | | Motion | Max force | Maximum steering force per tick
+edge-margin | float | 120 | 0 | 350 | 10 | 0 | 359 | Edges | Edge margin | Width of the band along each edge in which boids turn back
+edge-turn-strength | float | 400 | 0 | 2000 | 50 | | | Edges | Edge turn strength | Turn-back force at the wall
+pointer-radius | float | 200 | 0 | 600 | 10 | 0 | | Pointer | Pointer radius | Radius of the mouse pointer's influence
+pointer-strength | float | 600 | 0 | 3000 | 50 | | | Pointer | Pointer strength | Strength of the pointer's attract/repel force
+boid-size | float | 7 | 2 | 30 | 0.5 | 0.5 | | Look | Boid size | Height of a boid's triangle in world units
+palette-steps | int | 16 | 1 | 64 | 1 | 1 | | Look | Palette steps | Number of discrete colours in the speed ramp
+background | colour | 0b0e14 | | | | | | Look | Background | Background colour
+tick-hz | float | 60 | 10 | 240 | 5 | 1 | | Advanced | Tick rate | Fixed simulation rate in Hertz
+vsync | bool | true | | | | | | Advanced | VSync | Cap the frame rate to the display refresh rate
+seed | seed | | | | | | | Advanced | Seed | Same seed gives the same initial flock
+</script>
+</body>
+</html>
