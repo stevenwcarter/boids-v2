@@ -237,61 +237,65 @@ fn headings_converge_over_time() {
     );
 }
 
-/// A single seed's worth of `boids_do_not_overlap_at_steady_state` data:
-/// mean nearest-neighbour distance and overlap fraction after 600 ticks.
-struct OverlapSample {
-    seed: u64,
-    mean_nearest: f32,
-    overlap_fraction: f32,
-}
-
 /// The user's reported complaint, encoded as a test: at production density,
-/// boids must not sit on top of each other -- reliably, not on one lucky
-/// seed.
+/// boids must not pile up on top of each other.
 ///
-/// A single-seed version of this test (seed 41, `< 0.05`) passed while an
-/// independent 15-seed sweep (seeds 19-33) of the exact same tuned defaults
-/// measured overlap fractions from 2.5% up to 11.1% -- roughly 1 in 15 seeds
-/// already exceeded the committed bar, so "test green" did not establish
-/// that the tuning reliably prevents overlap. This version fixes that by
-/// running the identical measurement across a fixed list of 15 seeds and
-/// asserting on the worst case, not one sample.
+/// ## What this measures, and why
 ///
-/// ## Retuning
+/// For each seed: settle for `OVERLAP_SETTLE_TICKS`, then sample the fraction
+/// of boids whose nearest neighbour is closer than `boid_size` every
+/// `OVERLAP_SAMPLE_INTERVAL` ticks, `OVERLAP_SAMPLES` times, and average.
+/// The assertion is on the mean of those per-seed averages.
 ///
-/// Sweeping `separation_weight` x `separation_radius` x `cohesion_weight`
-/// against these same 15 seeds (disposable `examples/tuning_sweep*.rs`
-/// harnesses, deleted before commit; see the fix report for the full grids)
-/// found that `separation_weight`/`separation_radius` alone plateau around a
-/// 6.7% worst case no matter how far `separation_weight` is pushed -- the
-/// Reynolds-form separation push is bang-bang (full `max_speed` magnitude
-/// whenever any neighbour is inside `separation_radius`), so over-driving it
-/// trades clumping for oscillatory overshoot instead of removing it.
-/// Lowering `cohesion_weight` alongside a larger `separation_radius` gives
-/// separation more room to act before cohesion pulls back:
-/// `separation_weight: 2.0`, `separation_radius: 40.0` (was 35.0, still
-/// under `perception_radius: 45.0`), `cohesion_weight: 0.6` (was 0.8) brought
-/// the worst case across all 15 seeds down to 5.73%, with local alignment
-/// (see `headings_converge_over_time`) staying in `[0.86, 0.94]` -- no
-/// seed dropped anywhere near the 0.7 convergence threshold. No combination
-/// found in three separate sweeps (~800 grid points total) reliably cleared
-/// 5%; 5.73% appears to be a real floor set by seed-to-seed spawn variance,
-/// not a search that stopped early. See the fix report for the full sweep
-/// tables and the regression check confirming this bar still has teeth
-/// (reverting any one of the three tuned constants pushes the worst case to
-/// 8.7%-14.4%, well past the threshold below).
+/// Two earlier versions asserted on a single instant (tick 600) -- first for
+/// one seed, then on the worst of these 15 seeds with a `< 0.07` bar. Both
+/// were measuring noise. With the tuning unchanged, the instantaneous
+/// fraction for one seed swings by a factor of three within 200 ticks (seed
+/// 31: 3.6% at tick 500, 8.9% at 600, 11.9% at 640), and at tick 600, 11 of
+/// 60 seeds outside this list sit above 7% (median 4.8%, max 13.0%). The
+/// simulation is chaotic, so last-bit float differences between platforms
+/// pick different trajectories: the worst-of-15 snapshot was recorded as
+/// 5.73% where it was tuned and is 8.9% on aarch64 macOS for the same commit,
+/// same `Cargo.lock`, same seeds. The run is deterministic per platform, so
+/// that test was not flaky -- it passed or failed permanently depending on
+/// the machine.
 ///
-/// The `0.07` threshold is that measured `0.0573` worst case plus a margin
-/// (about 1.3 points, roughly 22% relative) deliberately chosen to be small:
-/// large enough that ordinary run-to-run determinism isn't at risk, small
-/// enough that a real regression (any of the perturbations above) still
-/// fails it by several points.
+/// ## What this does and does not pin
+///
+/// Measured on aarch64 macOS with this exact statistic, over three disjoint
+/// 15-seed sets (19-33, 40-54, 100-114):
+///
+/// | config                                   | pooled mean      |
+/// |------------------------------------------|------------------|
+/// | defaults                                 | 4.7% - 5.2%      |
+/// | `separation_radius: 35.0`                | 5.0% - 5.9%      |
+/// | `cohesion_weight: 0.8`                   | 5.5% - 5.9%      |
+/// | both of the above (the pre-retune pair)  | 6.0% - 7.1%      |
+/// | `separation_weight: 1.5`                 | 6.3% - 6.9%      |
+/// | `separation_weight: 1.0`                 | 20.2% - 22.3%    |
+///
+/// So this is a guard against separation actually failing (the last row, or
+/// the incommensurate-units bug in CLAUDE.md invariant 8), which lands far
+/// past the bar on every seed set. It does **not** pin the fine tuning of
+/// `separation_radius`/`cohesion_weight`: those rows overlap the defaults'
+/// own seed-set spread, and no bar on this statistic separates them without
+/// reintroducing the platform lottery. An earlier doc comment here claimed
+/// reverting any one tuned constant pushed the worst case to 8.7%-14.4%;
+/// per-seed averages of 7.6%-9.9% occur under the defaults too, so that was
+/// the same noise. Judge fine tuning by sweeping many seeds, not by this test.
+///
+/// The `0.08` bar is roughly 1.5x the defaults' highest measured pooled mean
+/// (5.2%), leaving room for cross-platform trajectory differences, and well
+/// under half of what a real separation failure produces.
 const OVERLAP_TEST_SEEDS: &[u64] = &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33];
+const OVERLAP_SETTLE_TICKS: usize = 400;
+const OVERLAP_SAMPLE_INTERVAL: usize = 20;
+const OVERLAP_SAMPLES: usize = 21;
 
 #[test]
 fn boids_do_not_overlap_at_steady_state() {
     let boid_size = SimConfig::default().boid_size;
-    let mut worst: Option<OverlapSample> = None;
+    let mut per_seed: Vec<(u64, f32)> = Vec::with_capacity(OVERLAP_TEST_SEEDS.len());
 
     for &seed in OVERLAP_TEST_SEEDS {
         let config = SimConfig {
@@ -299,8 +303,19 @@ fn boids_do_not_overlap_at_steady_state() {
             ..Default::default()
         };
         let mut app = headless(config);
-        tick(&mut app, 600);
-        let (mean_nearest, overlap_fraction) = nearest_neighbor_stats(&mut app, boid_size);
+        tick(&mut app, OVERLAP_SETTLE_TICKS);
+
+        let mut overlap_sum = 0.0_f32;
+        let mut nearest_sum = 0.0_f32;
+        for sample in 0..OVERLAP_SAMPLES {
+            if sample > 0 {
+                tick(&mut app, OVERLAP_SAMPLE_INTERVAL);
+            }
+            let (mean_nearest, overlap_fraction) = nearest_neighbor_stats(&mut app, boid_size);
+            overlap_sum += overlap_fraction;
+            nearest_sum += mean_nearest;
+        }
+        let mean_nearest = nearest_sum / OVERLAP_SAMPLES as f32;
 
         assert!(
             mean_nearest >= boid_size,
@@ -309,28 +324,23 @@ fn boids_do_not_overlap_at_steady_state() {
              boid_size {boid_size}"
         );
 
-        if worst
-            .as_ref()
-            .is_none_or(|w| overlap_fraction > w.overlap_fraction)
-        {
-            worst = Some(OverlapSample {
-                seed,
-                mean_nearest,
-                overlap_fraction,
-            });
-        }
+        per_seed.push((seed, overlap_sum / OVERLAP_SAMPLES as f32));
     }
 
-    let worst = worst.expect("OVERLAP_TEST_SEEDS must not be empty");
+    let pooled = per_seed.iter().map(|&(_, f)| f).sum::<f32>() / per_seed.len() as f32;
+    let breakdown: Vec<String> = per_seed
+        .iter()
+        .map(|&(seed, f)| format!("{seed}: {:.1}%", f * 100.0))
+        .collect();
     assert!(
-        worst.overlap_fraction < 0.07,
-        "too many boids are overlapping a neighbour on at least one seed: \
-         seed {} has {:.1}% with a nearest neighbour closer than boid_size \
-         {boid_size} (mean nearest-neighbour distance {:.2}); transient \
-         near-misses are fine, this many is persistent clumping",
-        worst.seed,
-        worst.overlap_fraction * 100.0,
-        worst.mean_nearest,
+        pooled < 0.08,
+        "too many boids are overlapping a neighbour: time-averaged over \
+         {OVERLAP_SAMPLES} samples and {} seeds, {:.1}% have a nearest \
+         neighbour closer than boid_size {boid_size}; transient near-misses \
+         are fine, this many is persistent clumping (per seed: {})",
+        per_seed.len(),
+        pooled * 100.0,
+        breakdown.join(", "),
     );
 }
 
