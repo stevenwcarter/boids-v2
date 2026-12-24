@@ -96,6 +96,27 @@ against the built container): `init()` resolves, the console is free of
 errors and panics, the canvas fills the viewport, and query parameters
 visibly change the simulation.
 
+**Link builder.** `/builder.html` is a form for those parameters: a slider and
+a number box for each numeric one, a colour picker, a vsync checkbox and a
+seed field. It shows the resulting simulation URL with a Copy button, and
+"Open simulation" opens it in a new tab. The link carries only the values
+that differ from the defaults. Linked settings follow each other so the page
+cannot build a link the simulation would throw away (raising separation
+radius past perception radius pulls perception up with it; the same for
+minimum and maximum speed). The simulation page has a "tune" link in its
+bottom-right corner that opens the builder pre-filled with the current URL's
+parameters.
+
+The builder is one static file, `web/builder.html`, with no build step. Its
+controls are generated from a parameter table embedded in the page;
+`tests/builder_page.rs` fails if that table's names or defaults drift from
+`SimConfig` or the CLI flags, and `tests/builder_logic.test.mjs` covers the
+page's validation, coupling and link-building logic:
+
+```sh
+node --test tests/builder_logic.test.mjs
+```
+
 **Verifying the image.** `scripts/verify-image.sh` builds the image, starts
 it on an unused port, and asserts everything above that a plain `curl`/`cargo
 test` gate can't see on its own — gzip-only wasm/js with an `index.html`

@@ -53,6 +53,9 @@ chosen values, and shows a copyable link for sharing.
 - `tick-hz` has no upper limit in `validate()`, but an absurd rate makes
   Bevy's `Time::<Fixed>::from_hz` panic on a zero-length timestep, so the
   builder caps it at 1000.
+- `boids` and `palette-steps` have no upper limit in `validate()` either; the
+  builder caps them at 100000 and 4096 so a typo cannot ask the sim to spawn
+  billions of entities.
 - Single-field rules: `boids >= 1`, `palette-steps >= 1`, and
   `perception-radius`, `boid-size`, `tick-hz` strictly positive. Everything
   numeric must be finite.
@@ -131,7 +134,7 @@ Rows (defaults must equal `SimConfig::default()`; ranges are Claude's call):
 
 | key | kind | default | min | max | step | floor | ceil | group |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| boids | int | 1500 | 100 | 10000 | 100 | 1 | | Flock |
+| boids | int | 1500 | 100 | 10000 | 100 | 1 | 100000 | Flock |
 | perception-radius | float | 45 | 10 | 150 | 1 | 1 | | Flock |
 | separation-radius | float | 40 | 0 | 150 | 1 | 0 | | Flock |
 | separation-weight | float | 2 | 0 | 5 | 0.1 | | | Flock |
@@ -145,7 +148,7 @@ Rows (defaults must equal `SimConfig::default()`; ranges are Claude's call):
 | pointer-radius | float | 200 | 0 | 600 | 10 | 0 | | Pointer |
 | pointer-strength | float | 600 | 0 | 3000 | 50 | | | Pointer |
 | boid-size | float | 7 | 2 | 30 | 0.5 | 0.5 | | Look |
-| palette-steps | int | 16 | 1 | 64 | 1 | 1 | | Look |
+| palette-steps | int | 16 | 1 | 64 | 1 | 1 | 4096 | Look |
 | background | colour | 0b0e14 | | | | | | Look |
 | tick-hz | float | 60 | 10 | 240 | 5 | 1 | 1000 | Advanced |
 | vsync | bool | true | | | | | | Advanced |
@@ -202,7 +205,8 @@ box holding something that is not a finite number, or is outside
 `floor`/`ceil`, or is non-integral for an `int` row, reverts to the value the row
 had before the edit began (not the last valid keystroke: backspacing `45` to
 empty must not leave `4`). `int` rows use a number-box step of `1` even when the slider step
-is coarser.
+is coarser. While a box holds an invalid value it carries
+`aria-invalid="true"` and a distinct border.
 
 **Coupled rows.** Applied after every change, moving the *other* row, never
 the one the user is touching:
@@ -216,8 +220,8 @@ passes `SimConfig::validate()`.
 
 **Seed.** Empty means the key is omitted and the sim picks a new flock each
 load. The dice button fills in a random integer below 2^53. Only 1–19 decimal
-digits are accepted (always within `u64`); anything else reverts to the last
-valid value. The value is carried as a string end to end so large seeds are
+digits are accepted (always within `u64`); anything else reverts to the value the
+field had before the edit began, like the number boxes. The value is carried as a string end to end so large seeds are
 not rounded.
 
 **The link.** `new URL('./', location.href)` gives the sim's URL wherever the

@@ -41,10 +41,25 @@ Condensed, including three discovered after a spec was written:
 13. The wasm-bindgen CLI version is derived from `Cargo.lock` and must never be hard-coded — the CLI and the crate must match exactly.
 14. `[lib] crate-type` must keep `rlib` alongside `cdylib`, or the binary target and the entire test suite stop linking.
 15. The canvas's parent must not size itself from its children, or `fit_canvas_to_parent` grows it on every resize.
-16. `index.html` ships plain **and** gzipped; the wasm and js ship **gzip-only**, served via `gzip_static always` + `gunzip on`. Do not add `try_files` back to that location — it stats the plain `$uri` before the static handler can substitute `$uri.gz`, which makes gz-only assets 404 unconditionally.
+16. `index.html` and `builder.html` ship plain **and** gzipped; the wasm and js ship **gzip-only**, served via `gzip_static always` + `gunzip on`. Do not add `try_files` back to that location — it stats the plain `$uri` before the static handler can substitute `$uri.gz`, which makes gz-only assets 404 unconditionally.
 17. Overlays stay HTML, never `bevy_ui`, or `bevy_text` and the default font return to the bundle.
 18. `width` and `height` are inert on the web.
 19. **`cargo clippy --all-targets` on the host does not compile `#[cfg(target_family = "wasm")]` code at all**, so `src/web.rs` is invisible to the lint gate — a real `collapsible_if` in it passed the host gate and was only caught by running clippy against the wasm target (see `## Commands` for the invocation). Run both; neither alone covers the whole crate.
+
+## The link builder's parameter table
+
+`web/builder.html` generates its controls from a pipe-delimited table inside
+the page (`<script type="text/plain" id="param-table">`). That table is a
+second transcription of the parameter names and defaults, so
+`tests/builder_page.rs` checks it against `SimConfig::default()`, the CLI
+flag list and `SimConfig::validate()`. When adding, renaming or re-defaulting
+a tunable, update the table row in the same change; the test fails until you
+do. The page's `floor`/`ceil` columns and its two coupled pairs
+(`separation-radius`/`perception-radius`, `min-speed`/`max-speed`) exist
+because an invalid combination makes the web build discard **every**
+parameter — a new cross-field rule in `validate()` needs a matching rule in
+the page's `BuilderLogic.couple`. Design:
+[`docs/superpowers/specs/2026-12-23-link-builder-design.md`](docs/superpowers/specs/2026-12-23-link-builder-design.md).
 
 ## Randomness
 
@@ -67,7 +82,12 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 cargo run --features dev
+node --test tests/builder_logic.test.mjs
 ```
+
+The last line is not run by `cargo test`. It covers the DOM-free logic block
+of `web/builder.html` (the link builder page) and needs only Node itself: no
+`package.json`, no dependencies. Keep it that way.
 
 **Also run clippy against the wasm target.** The host invocation above never
 compiles `src/web.rs` (it's `#[cfg(target_family = "wasm")]`), so it cannot
