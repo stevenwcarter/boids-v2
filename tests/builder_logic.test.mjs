@@ -77,10 +77,18 @@ test('normalise rejects numbers too large for the sim to hold', () => {
   assert.equal(normalise('separation-weight', '-1e39'), null);
 });
 
+test('normalise caps tick-hz', () => {
+  // Far larger rates pass the sim's validation but panic Bevy's fixed clock.
+  assert.equal(normalise('tick-hz', '1000'), '1000');
+  assert.equal(normalise('tick-hz', '1001'), null);
+});
+
 test('normalise colour', () => {
   assert.equal(normalise('background', '#0B0E14'), '0b0e14');
   assert.equal(normalise('background', 'ff8800'), 'ff8800');
-  for (const raw of ['fff', 'gggggg', '#ff88001']) {
+  assert.equal(normalise('background', '0x0B0E14'), '0b0e14');
+  assert.equal(normalise('background', '0Xff8800'), 'ff8800');
+  for (const raw of ['fff', 'gggggg', '#ff88001', '0xfff', '#0xff8800']) {
     assert.equal(normalise('background', raw), null, raw);
   }
 });
@@ -125,6 +133,15 @@ test('couple: lowering max-speed drags min-speed down', () => {
   const state = L.couple(stateWith({ 'max-speed': '50' }), 'max-speed');
   assert.equal(state['max-speed'], '50');
   assert.equal(state['min-speed'], '50');
+});
+
+test('couple: touching an unrelated row keeps perception and max-speed', () => {
+  const radii = L.couple(stateWith({ 'separation-radius': '100' }), 'boids');
+  assert.equal(radii['separation-radius'], '45');
+  assert.equal(radii['perception-radius'], '45');
+  const speeds = L.couple(stateWith({ 'min-speed': '500' }), 'boids');
+  assert.equal(speeds['min-speed'], '220');
+  assert.equal(speeds['max-speed'], '220');
 });
 
 test('couple leaves a valid state alone and does not mutate its input', () => {

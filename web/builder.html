@@ -334,7 +334,7 @@ pointer-strength | float | 600 | 0 | 3000 | 50 | | | Pointer | Pointer strength 
 boid-size | float | 7 | 2 | 30 | 0.5 | 0.5 | | Look | Boid size | Height of a boid's triangle in world units
 palette-steps | int | 16 | 1 | 64 | 1 | 1 | | Look | Palette steps | Number of discrete colours in the speed ramp
 background | colour | 0b0e14 | | | | | | Look | Background | Background colour
-tick-hz | float | 60 | 10 | 240 | 5 | 1 | | Advanced | Tick rate | Fixed simulation rate in Hertz
+tick-hz | float | 60 | 10 | 240 | 5 | 1 | 1000 | Advanced | Tick rate | Fixed simulation rate in Hertz
 vsync | bool | true | | | | | | Advanced | VSync | Cap the frame rate to the display refresh rate
 seed | seed | | | | | | | Advanced | Seed | Same seed gives the same initial flock
 </script>
@@ -403,7 +403,7 @@ const BuilderLogic = (() => {
       case 'float':
         return normaliseNumber(row, raw);
       case 'colour':
-        return /^#?[0-9a-f]{6}$/i.test(raw) ? raw.replace('#', '').toLowerCase() : null;
+        return /^(#|0x)?[0-9a-f]{6}$/i.test(raw) ? raw.slice(-6).toLowerCase() : null;
       case 'bool':
         return raw === 'true' || raw === 'false' ? raw : null;
       case 'seed':
@@ -494,17 +494,23 @@ const BuilderLogic = (() => {
     });
   }
 
-  // Applies `raw` to the row if it is valid; otherwise the state stands.
+  // Applies `raw` to the row if it is valid. If not, undoes the edit so far,
+  // coupling included: "4" on the way from "45" to an empty box was never a
+  // value anyone chose.
   function apply(row, raw, typingIn = null) {
     const value = normalise(row, raw);
-    if (value === null) return;
+    if (value === null) {
+      if (edit?.key === row.key) state = edit.before;
+      render(typingIn);
+      return;
+    }
     if (edit?.key !== row.key) edit = { key: row.key, before: state };
     state = couple({ ...edit.before, [row.key]: value }, row.key);
     render(typingIn);
   }
 
-  // Ends an edit. Rendering every control is also what reverts a box that was
-  // left holding something invalid.
+  // Ends an edit. If the box was left holding something invalid, apply() has
+  // already restored the state, and rendering puts that back in the box.
   function commit() {
     edit = null;
     render();
