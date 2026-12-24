@@ -28,13 +28,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
       # Build-time headers for Bevy's Linux windowing/input stack (winit's
-      # Wayland backend and gilrs's libudev). Nothing here needs a display:
-      # the test suite runs on MinimalPlugins.
+      # Wayland backend and gilrs's libudev), plus clang and mold, which
+      # .cargo/config.toml makes the linker for x86_64 Linux. Nothing here
+      # needs a display: the test suite runs on MinimalPlugins.
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libudev-dev libwayland-dev libxkbcommon-dev
+            pkg-config libudev-dev libwayland-dev libxkbcommon-dev clang mold
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
