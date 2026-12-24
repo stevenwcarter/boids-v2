@@ -31,7 +31,7 @@ test('parseTable reads all 19 rows', () => {
     max: 10000,
     step: 100,
     floor: 1,
-    ceil: null,
+    ceil: 100000,
     group: 'Flock',
     label: 'Boids',
     hint: 'Number of boids to simulate',
@@ -64,17 +64,29 @@ test('normalise rejects bad numbers', () => {
     ['perception-radius', '0'],
     ['edge-margin', '360'],
     ['max-speed', 'NaN'],
+    ['palette-steps', '0'],
+    ['boid-size', '0'],
+    ['tick-hz', '0'],
   ]) {
     assert.equal(normalise(key, raw), null, `${key}=${raw}`);
   }
 });
 
 test('normalise rejects numbers too large for the sim to hold', () => {
-  // usize is 32 bits on wasm; the float fields are f32.
-  assert.equal(normalise('boids', '4294967295'), '4294967295');
-  assert.equal(normalise('boids', '4294967296'), null);
+  // usize is 32 bits on wasm; the float fields are f32. Every int row in the
+  // table has a lower ceil, so the usize guard needs a row without one.
+  const uncapped = { ...row('boids'), ceil: null };
+  assert.equal(L.normalise(uncapped, '4294967295'), '4294967295');
+  assert.equal(L.normalise(uncapped, '4294967296'), null);
   assert.equal(normalise('max-speed', '1e39'), null);
   assert.equal(normalise('separation-weight', '-1e39'), null);
+});
+
+test('normalise caps boids and palette-steps', () => {
+  assert.equal(normalise('boids', '100000'), '100000');
+  assert.equal(normalise('boids', '100001'), null);
+  assert.equal(normalise('palette-steps', '4096'), '4096');
+  assert.equal(normalise('palette-steps', '4097'), null);
 });
 
 test('normalise caps tick-hz', () => {

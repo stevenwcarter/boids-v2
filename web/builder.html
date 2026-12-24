@@ -225,6 +225,11 @@
     border-color: #8b98ad;
   }
 
+  /* :hover is listed so that it does not win over the red. */
+  input[aria-invalid="true"], input[aria-invalid="true"]:hover {
+    border-color: #b4585e;
+  }
+
   .button.primary {
     gap: 8px;
     border-color: #cbd5e1;
@@ -318,7 +323,7 @@
      defaults against SimConfig and the CLI flags. -->
 <script type="text/plain" id="param-table">
 key | kind | default | min | max | step | floor | ceil | group | label | hint
-boids | int | 1500 | 100 | 10000 | 100 | 1 | | Flock | Boids | Number of boids to simulate
+boids | int | 1500 | 100 | 10000 | 100 | 1 | 100000 | Flock | Boids | Number of boids to simulate
 perception-radius | float | 45 | 10 | 150 | 1 | 1 | | Flock | Perception radius | Neighbours within this distance influence a boid
 separation-radius | float | 40 | 0 | 150 | 1 | 0 | | Flock | Separation radius | Neighbours within this distance are actively avoided
 separation-weight | float | 2 | 0 | 5 | 0.1 | | | Flock | Separation weight | Weight of the separation rule
@@ -332,7 +337,7 @@ edge-turn-strength | float | 400 | 0 | 2000 | 50 | | | Edges | Edge turn strengt
 pointer-radius | float | 200 | 0 | 600 | 10 | 0 | | Pointer | Pointer radius | Radius of the mouse pointer's influence
 pointer-strength | float | 600 | 0 | 3000 | 50 | | | Pointer | Pointer strength | Strength of the pointer's attract/repel force
 boid-size | float | 7 | 2 | 30 | 0.5 | 0.5 | | Look | Boid size | Height of a boid's triangle in world units
-palette-steps | int | 16 | 1 | 64 | 1 | 1 | | Look | Palette steps | Number of discrete colours in the speed ramp
+palette-steps | int | 16 | 1 | 64 | 1 | 1 | 4096 | Look | Palette steps | Number of discrete colours in the speed ramp
 background | colour | 0b0e14 | | | | | | Look | Background | Background colour
 tick-hz | float | 60 | 10 | 240 | 5 | 1 | 1000 | Advanced | Tick rate | Fixed simulation rate in Hertz
 vsync | bool | true | | | | | | Advanced | VSync | Cap the frame rate to the display refresh rate
@@ -351,7 +356,8 @@ const BuilderLogic = (() => {
     { low: 'min-speed', high: 'max-speed' },
   ];
 
-  // The sim reads int rows as usize, which is 32 bits on wasm.
+  // The sim reads int rows as usize, which is 32 bits on wasm. A general guard:
+  // every int row in the table currently has a lower ceil of its own.
   const MAX_INT = 2 ** 32 - 1;
 
   const isNumeric = (row) => row.kind === 'int' || row.kind === 'float';
@@ -385,6 +391,10 @@ const BuilderLogic = (() => {
     return Object.fromEntries(rows.map((row) => [row.key, row.def]));
   }
 
+  // Deliberately more lenient than the sim, which matters for pre-fill: an int
+  // row takes "3000.0" or "1e3", which the sim would not parse. The result is
+  // canonical ("3000", "1000"), so what the builder emits is always in a form
+  // the sim accepts.
   function normaliseNumber(row, raw) {
     if (raw.trim() === '') return null;
     const value = Number(raw);
@@ -502,6 +512,7 @@ const BuilderLogic = (() => {
     if (value === null) {
       if (edit?.key === row.key) state = edit.before;
       render(typingIn);
+      typingIn?.setAttribute('aria-invalid', 'true'); // until the next render
       return;
     }
     if (edit?.key !== row.key) edit = { key: row.key, before: state };
@@ -606,6 +617,7 @@ const BuilderLogic = (() => {
       node,
       show(typingIn) {
         show(typingIn);
+        box.removeAttribute('aria-invalid');
         node.classList.toggle('changed', toQuery([row], state) !== '');
       },
     };
