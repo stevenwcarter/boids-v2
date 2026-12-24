@@ -123,12 +123,22 @@ test` gate can't see on its own — gzip-only wasm/js with an `index.html`
 plain fallback, `gzip_static`/`gunzip`/`gzip_vary` actually working, the
 `try_files` regression this project hit once already staying fixed, the
 decompressed byte count matching what's actually shipped, and the image
-staying under the 30 MB budget — then tears the container down. There is no
-CI here, so this script is the thing to run instead:
+staying under the 30 MB budget — then tears the container down. CI runs it
+against the image it is about to push; run it locally before that:
 
 ```sh
 scripts/verify-image.sh
 ```
+
+**CI and deploy.** `.github/workflows/build.yml` runs the format, clippy
+(host and wasm), `cargo test` and Node checks on every push to `main`, `v*`
+tag and pull request. On a push (never a pull request) it then joins the
+tailnet, builds the image, runs `scripts/verify-image.sh` against it, pushes
+it to the registry as `boids-v2`, and asks Watchtower to redeploy. It needs
+the secrets `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DOCKER_USERNAME`,
+`DOCKER_PASSWORD` and `WATCHTOWER_HTTP_API_TOKEN`, and the variables
+`DOCKER_REGISTRY` (tailnet name), `DOCKER_PUBLIC_REGISTRY` (the name the
+deployed container was created from) and `WATCHTOWER_URL` (tailnet origin).
 
 **No touch input.** On phones and tablets the simulation renders and flocks,
 but tapping the canvas does nothing. Pointer interaction reads

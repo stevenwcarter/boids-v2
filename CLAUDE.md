@@ -104,7 +104,8 @@ this repo — hand-formatting has already caused one commit to fail the fmt
 gate. Don't assume a hook will catch it.
 
 **After touching the Dockerfile, `web/`, or anything in the invariants list
-above, run `scripts/verify-image.sh`.** There is no CI here, so it's the only
+above, run `scripts/verify-image.sh`.** CI (`.github/workflows/build.yml`) runs the same script against the image it
+is about to push, but only after a push to `main`; locally it's the only
 thing that actually builds the image, starts it, and checks the gzip-only
 assets, `gzip_static`/`gunzip`/`gzip_vary`, the `try_files` regression (item
 16), and the decompressed byte count against what's really shipped — the

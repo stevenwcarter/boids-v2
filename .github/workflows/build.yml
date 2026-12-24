@@ -1,0 +1,176 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "main"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - "main"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Everything in CLAUDE.md's "Commands" section. Both clippy invocations are
+  # needed: the host one never compiles `src/web.rs` (invariant 19).
+  test:
+    name: Test and lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      # Build-time headers for Bevy's Linux windowing/input stack (winit's
+      # Wayland backend and gilrs's libudev). Nothing here needs a display:
+      # the test suite runs on MinimalPlugins.
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libudev-dev libwayland-dev libxkbcommon-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Clippy (host)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy (wasm)
+        env:
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+        run: cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - name: Link builder logic tests
+        run: node --test tests/builder_logic.test.mjs
+
+  # Build the image, verify it, push it, tell Watchtower. Never runs for pull
+  # requests: a fork PR has no secrets, and a PR image has nowhere to deploy.
+  docker:
+    name: Build and deploy image
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.event_name != 'pull_request'
+    env:
+      # REGISTRY is the tailnet name CI pushes to; PUBLIC_REGISTRY is the name
+      # the deployed container was created from, which is what Watchtower has
+      # to be told about. Same registry, two doors.
+      REGISTRY: ${{ vars.DOCKER_REGISTRY || secrets.DOCKER_REGISTRY }}
+      PUBLIC_REGISTRY: ${{ vars.DOCKER_PUBLIC_REGISTRY || vars.DOCKER_REGISTRY || secrets.DOCKER_REGISTRY }}
+      IMAGE_NAME: boids-v2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      # The registry is reached over Tailscale, not through its public
+      # Cloudflare-proxied hostname: Bot Fight Mode 403s `docker login`, and
+      # the 100 MB request-body cap 413s any layer above it. The OAuth client
+      # registers an ephemeral `tag:ci` node that Tailscale reaps when the job
+      # ends.
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          # The registry is a Tailscale Service whose virtual IP lives only in
+          # MagicDNS; without this the name never resolves.
+          args: --accept-dns=true
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # `type=sha,format=long` gives every build a tag that never moves,
+          # which is the rollback handle.
+          tags: |
+            type=ref,event=branch
+            type=sha,format=long
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      # `network=host` is load-bearing. The registry cache below needs the
+      # docker-container driver, and that container's embedded resolver will
+      # not forward to the host's loopback systemd-resolved stub, so the
+      # tailnet name would not resolve. Sharing the host's network namespace
+      # puts MagicDNS back in reach.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: network=host
+      - name: Login to Docker registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      # Build once into the local image store so the verify script can run the
+      # exact image that is about to ship. The registry cache holds the image
+      # layers only: the Dockerfile's cargo cache mounts are not exported, so
+      # a source change recompiles Bevy for wasm from scratch (several
+      # minutes), while a docs-only or web/-only change mostly hits cache.
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: boids-verify:ci
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+      - name: Verify image
+        env:
+          VERIFY_SKIP_BUILD: "1"
+        run: scripts/verify-image.sh boids-verify:ci
+      # Same builder, same inputs: every layer comes from the build above, so
+      # this step only pushes.
+      - name: Push image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - name: Trigger Watchtower update
+        # Notify Watchtower to pull the exact image:tag refs just pushed and
+        # redeploy any container running them. Passing every tag as a
+        # comma-separated ?image= list scopes the update to this image instead
+        # of scanning every container Watchtower watches.
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          WATCHTOWER_HTTP_API_TOKEN: ${{ secrets.WATCHTOWER_HTTP_API_TOKEN }}
+          # Must be the tailnet origin: Bot Fight Mode 403s this curl on the
+          # public hostname just as readily as it does `docker login`. There
+          # is deliberately no fallback, so a missing variable fails here
+          # rather than against a host that would refuse it anyway.
+          WATCHTOWER_URL: ${{ vars.WATCHTOWER_URL }}
+        run: |
+          if [ -z "$WATCHTOWER_URL" ]; then
+            echo "::error::Repository variable WATCHTOWER_URL is not set."
+            exit 1
+          fi
+          # The image NAMES stay public even though the push went to the
+          # tailnet: the deployed container was created from a public ref and
+          # Watchtower matches `?image=` against it literally, so a tailnet-
+          # prefixed list matches nothing, returns 200, and updates nothing.
+          images=$(printf '%s\n' "$IMAGE_TAGS" \
+            | grep -v '^[[:space:]]*$' \
+            | sed "s|^${REGISTRY}/|${PUBLIC_REGISTRY}/|" \
+            | paste -sd, -)
+          echo "Notifying Watchtower to update: $images"
+          curl -fsS --retry 3 --retry-delay 5 --retry-connrefused -X POST \
+            -H "Authorization: Bearer ${WATCHTOWER_HTTP_API_TOKEN}" \
+            "${WATCHTOWER_URL}/v1/update?image=${images}"

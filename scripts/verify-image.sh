@@ -25,6 +25,10 @@
 # either way.
 #
 # Usage: scripts/verify-image.sh [image-tag]
+#
+# With VERIFY_SKIP_BUILD=1 the build step is skipped and the named image-tag
+# must already exist locally. CI uses this to verify the exact image buildx
+# just produced before pushing it, instead of building a second copy.
 
 set -euo pipefail
 
@@ -46,8 +50,15 @@ ok() {
     echo "ok: $*"
 }
 
-echo "==> Building $image_tag"
-docker build -t "$image_tag" "$(dirname "$0")/.."
+if [ "${VERIFY_SKIP_BUILD:-0}" = 1 ]; then
+    [ $# -ge 1 ] || fail "VERIFY_SKIP_BUILD=1 needs an explicit image tag"
+    docker image inspect "$image_tag" >/dev/null 2>&1 \
+        || fail "VERIFY_SKIP_BUILD=1 but image $image_tag does not exist locally"
+    echo "==> Verifying prebuilt $image_tag"
+else
+    echo "==> Building $image_tag"
+    docker build -t "$image_tag" "$(dirname "$0")/.."
+fi
 
 echo "==> Starting container on an unused host port"
 docker run -d --rm --name "$container_name" -p 127.0.0.1::80 "$image_tag" >/dev/null
