@@ -109,8 +109,14 @@ fn table_keys_match_the_cli_flags_the_web_honours() {
 #[test]
 fn table_defaults_reproduce_simconfig_default() {
     let rows = rows();
-    for row in rows.iter().filter(|row| row.key == "seed") {
-        assert_eq!(row.default, "", "the seed default must be empty");
+    // Checked per row so a blanked default cannot slip through the filter below.
+    for row in &rows {
+        assert_eq!(
+            row.default.is_empty(),
+            row.key == "seed",
+            "`{}`: only the seed default is empty",
+            row.key
+        );
     }
     let pairs: Vec<(String, String)> = rows
         .iter()
@@ -198,4 +204,14 @@ fn rows_have_a_known_kind_and_a_label() {
         );
         assert!(!row.label.is_empty(), "`{}` has no label", row.key);
     }
+}
+
+#[test]
+fn the_sim_page_links_to_the_builder() {
+    let index = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/index.html"))
+        .expect("web/index.html should be readable");
+
+    assert!(index.contains(r#"id="tune""#));
+    assert!(index.contains(r#"href="builder.html""#));
+    assert!(index.contains("'builder.html' + location.search"));
 }

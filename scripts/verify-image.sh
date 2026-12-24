@@ -4,6 +4,8 @@
 #
 #   - the wasm and js ship gzip-only inside the image, index.html ships both
 #     plain and gzipped (see CLAUDE.md invariant 16);
+#   - the link builder is served at /builder.html as text/html, with its
+#     parameter table, and also ships both plain and gzipped;
 #   - gzip_static/gunzip actually work: a gzip-accepting client gets a
 #     compressed, Vary-tagged response, a client that cannot gets the full
 #     file anyway, decompressed on the fly;
@@ -76,6 +78,27 @@ docker exec "$container_name" test -f /usr/share/nginx/html/index.html \
 docker exec "$container_name" test -f /usr/share/nginx/html/index.html.gz \
     || fail "index.html.gz is missing from the image"
 ok "index.html ships both plain and gzipped"
+
+# --- /builder.html : the link builder, plain and gzipped --------------------
+
+builder_headers="$(curl -sI "${base_url}/builder.html")"
+echo "$builder_headers" | grep -q '^HTTP/1.1 200' || fail "GET /builder.html did not return 200"
+echo "$builder_headers" | grep -qi '^Content-Type: text/html' \
+    || fail "GET /builder.html is missing text/html"
+ok "GET /builder.html -> 200 text/html"
+
+docker exec "$container_name" test -f /usr/share/nginx/html/builder.html \
+    || fail "builder.html (plain) is missing from the image"
+docker exec "$container_name" test -f /usr/share/nginx/html/builder.html.gz \
+    || fail "builder.html.gz is missing from the image"
+ok "builder.html ships both plain and gzipped"
+
+# Read the whole body before matching: `curl | grep -q` under pipefail can
+# fail spuriously when grep exits early and curl takes a SIGPIPE.
+builder_body="$(curl -s "${base_url}/builder.html")"
+[[ "$builder_body" == *'id="param-table"'* ]] \
+    || fail "served builder.html does not contain id=\"param-table\""
+ok "served builder.html contains the parameter table"
 
 # --- wasm/js: gzip-only in the image, no plain sibling ----------------------
 

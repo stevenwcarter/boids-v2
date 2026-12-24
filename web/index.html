@@ -66,6 +66,20 @@
     color: #cbd5e1;
   }
 
+  /* A fixed-position sibling of #boids-parent, so it cannot affect the
+     canvas parent's size. Unlike #hint it never fades and takes clicks. */
+  #tune {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    padding: 8px 12px;
+    border: 1px solid #1e2733;
+    border-radius: 4px;
+    background: rgba(11, 14, 20, 0.72);
+    color: #cbd5e1;
+    text-decoration: none;
+  }
+
   @keyframes fade {
     to { opacity: 0; visibility: hidden; }
   }
@@ -85,6 +99,8 @@
     <kbd>space</kbd> pause &nbsp; <kbd>.</kbd> step &nbsp; <kbd>G</kbd> debug
   </div>
 
+  <a id="tune" href="builder.html">tune</a>
+
   <script type="module">
     import init from './boid_flocking_v2.js';
     const loading = document.getElementById('loading');
@@ -100,6 +116,10 @@
     document.getElementById('boids').addEventListener('contextmenu', (event) => {
       event.preventDefault();
     });
+
+    // Carry this page's parameters over so the builder opens pre-filled. Set
+    // before init() so the link works even if the sim fails to start.
+    document.getElementById('tune').href = 'builder.html' + location.search;
 
     init()
       .then(() => loading.remove())

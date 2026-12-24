@@ -75,11 +75,12 @@ RUN --mount=type=cache,id=boids-registry,target=/usr/local/cargo/registry \
 # are gzip-only (no -k): nginx serves them via `gzip_static always` +
 # `gunzip on`, decompressing on the fly for the rare client that cannot
 # accept gzip, so shipping the raw originals for those two would just double
-# the image size for no benefit. index.html is tiny (2 KB) and nginx's
-# `index index.html;` internal redirect expects the plain file to exist, so
-# it keeps both.
-RUN cp web/index.html /dist/ \
- && gzip -9 -k /dist/index.html \
+# the image size for no benefit. The two HTML pages keep both plain and
+# gzipped copies: they are tiny, nginx's `index index.html;` internal redirect
+# expects the plain index.html to exist, and builder.html is treated the same
+# way for consistency.
+RUN cp web/index.html web/builder.html /dist/ \
+ && gzip -9 -k /dist/index.html /dist/builder.html \
  && gzip -9 /dist/boid_flocking_v2_bg.wasm /dist/boid_flocking_v2.js \
  && ls -lh /dist
 
