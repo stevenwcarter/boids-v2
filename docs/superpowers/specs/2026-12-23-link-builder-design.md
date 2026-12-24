@@ -50,13 +50,17 @@ chosen values, and shows a copyable link for sharing.
   `separation-radius <= perception-radius`, `min-speed <= max-speed`, and
   `edge-margin < min(width, height) / 2`. `width`/`height` cannot be set on
   the web, so that last limit is always `720 / 2 = 360`.
+- `tick-hz` has no upper limit in `validate()`, but an absurd rate makes
+  Bevy's `Time::<Fixed>::from_hz` panic on a zero-length timestep, so the
+  builder caps it at 1000.
 - Single-field rules: `boids >= 1`, `palette-steps >= 1`, and
   `perception-radius`, `boid-size`, `tick-hz` strictly positive. Everything
   numeric must be finite.
 - An unparseable single value is ignored with a warning and the rest still
   apply. `boids` and `palette-steps` parse as `usize`, so `1500.5` is
   unparseable; `seed` parses as `u64`; `vsync` as Rust `bool`
-  (`true`/`false`); `background` as 6 hex digits with optional `#`/`0x`.
+  (`true`/`false`); `background` as 6 hex digits with optional `#`/`0x`. The builder accepts
+  the same prefixes when pre-filling and always emits bare lowercase hex.
 - With no `seed` key the web build picks a clock-derived seed per load
   (`web.rs`). With one, the flock is reproducible.
 - The Dockerfile copies `web/index.html` by name and gzips it with `-k`;
@@ -143,7 +147,7 @@ Rows (defaults must equal `SimConfig::default()`; ranges are Claude's call):
 | boid-size | float | 7 | 2 | 30 | 0.5 | 0.5 | | Look |
 | palette-steps | int | 16 | 1 | 64 | 1 | 1 | | Look |
 | background | colour | 0b0e14 | | | | | | Look |
-| tick-hz | float | 60 | 10 | 240 | 5 | 1 | | Advanced |
+| tick-hz | float | 60 | 10 | 240 | 5 | 1 | 1000 | Advanced |
 | vsync | bool | true | | | | | | Advanced |
 | seed | seed | *(empty)* | | | | | | Advanced |
 
@@ -195,8 +199,9 @@ below, and re-renders the link.
 number box. Typing in the number box sets the slider (clamped visually to the
 slider's range; the value itself may lie outside it). On `change`, a number
 box holding something that is not a finite number, or is outside
-`floor`/`ceil`, or is non-integral for an `int` row, reverts to the row's last
-valid value. `int` rows use a number-box step of `1` even when the slider step
+`floor`/`ceil`, or is non-integral for an `int` row, reverts to the value the row
+had before the edit began (not the last valid keystroke: backspacing `45` to
+empty must not leave `4`). `int` rows use a number-box step of `1` even when the slider step
 is coarser.
 
 **Coupled rows.** Applied after every change, moving the *other* row, never

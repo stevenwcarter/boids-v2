@@ -55,6 +55,11 @@
   #hint {
     left: 12px;
     bottom: 12px;
+    /* Leaves the bottom-right corner to #tune: without this the hint's box
+       reaches the right edge on a narrow viewport and sits under the link
+       until it fades. */
+    max-width: calc(100% - 132px);
+    box-sizing: border-box;
     padding: 8px 12px;
     border: 1px solid #1e2733;
     border-radius: 4px;
